@@ -558,7 +558,7 @@ private fun PadColumn(sc: Sc, side: Side, d: ManualDj.Deck, acc: Color) {
     Column(Modifier.width(sc.d(w)), verticalArrangement = Arrangement.spacedBy(sc.d(4))) {
         Row(horizontalArrangement = Arrangement.spacedBy(sc.d(4))) {
             PadButton(sc, "SYNC", sc.d(46), sc.d(22), if (d.synced) acc else null, acc, onTap = { ManualDj.sync(side) })
-            PadButton(sc, "KEY", sc.d(46), sc.d(22), if (d.keyShift != 0) Gold else null, Gold, onTap = { ManualDj.keySync(side) }, onLong = { ManualDj.resetKey(side) })
+            PadButton(sc, "KEY", sc.d(46), sc.d(22), if (d.keySynced || d.keyShift != 0) Gold else null, Gold, onTap = { ManualDj.toggleKeySync(side) }, onLong = { ManualDj.resetKey(side) })
         }
         Row(horizontalArrangement = Arrangement.spacedBy(sc.d(3))) {
             PadMode.entries.forEach { m ->

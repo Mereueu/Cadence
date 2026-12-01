@@ -72,6 +72,10 @@ object ManualDj {
         val level: Float = 0f,
         /** Key shift in semitones (tempo unchanged). */
         val keyShift: Int = 0,
+        /** True while KEY has matched this deck to the other one; pressing KEY again undoes it. */
+        val keySynced: Boolean = false,
+        /** The key shift this deck had before KEY matched it, restored when KEY is pressed again. */
+        val keyBeforeSync: Int = 0,
         /** Slip: loops, rolls and held hot cues return to where the track would have been. */
         val slip: Boolean = false,
         /** 0 full mix, 1 instrumental, 2 vocals (approximate). */
@@ -202,7 +206,7 @@ object ManualDj {
         decks[side] = decks[side]!!.copy(
             songId = song.id, title = song.title, artist = song.artist, durationMs = song.duration,
             positionMs = start, cueMs = start, hotCues = cues, playing = false, synced = false, pitch = 0f,
-            keyShift = 0, autoCues = false, rolling = false,
+            keyShift = 0, keySynced = false, keyBeforeSync = 0, autoCues = false, rolling = false,
         )
         slipBase[side] = null
         p.playbackParameters = PlaybackParameters(1f)
@@ -398,11 +402,26 @@ object ManualDj {
 
     fun shiftKey(side: Side, delta: Int) {
         val d = decks[side]!!
-        decks[side] = d.copy(keyShift = (d.keyShift + delta).coerceIn(-6, 6))
+        // A manual shift takes over from key sync.
+        decks[side] = d.copy(keyShift = (d.keyShift + delta).coerceIn(-6, 6), keySynced = false)
     }
 
     fun resetKey(side: Side) {
-        decks[side] = decks[side]!!.copy(keyShift = 0)
+        decks[side] = decks[side]!!.copy(keyShift = 0, keySynced = false, keyBeforeSync = 0)
+    }
+
+    /**
+     * KEY button: the first press matches this deck's key to the other deck; the next press
+     * puts it back to the key it had before.
+     */
+    fun toggleKeySync(side: Side) {
+        val d = decks[side]!!
+        if (d.keySynced) {
+            decks[side] = d.copy(keyShift = d.keyBeforeSync, keySynced = false)
+            note = if (d.keyBeforeSync == 0) "Original key" else "Key back to ${if (d.keyBeforeSync > 0) "+" else ""}${d.keyBeforeSync}"
+        } else {
+            keySync(side)
+        }
     }
 
     /** Key sync: shifts this deck by the fewest semitones that make it harmonically compatible with the other. */
@@ -417,7 +436,8 @@ object ManualDj {
         val best = (-3..3).maxByOrNull { n ->
             com.cadence.player.audio.Camelot.compatibility(shiftedKey(me.keyIndex, n), theirKey) * 10f - abs(n) * 0.3f
         } ?: 0
-        decks[side] = decks[side]!!.copy(keyShift = best)
+        val d = decks[side]!!
+        decks[side] = d.copy(keyShift = best, keySynced = true, keyBeforeSync = d.keyShift)
         note = if (best == 0) "Keys already match" else "Key shifted ${if (best > 0) "+" else ""}$best"
     }
 
