@@ -14,11 +14,15 @@ import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import com.cadence.player.audio.DjFxProcessor
 import com.cadence.player.audio.LiveAudio
+import com.cadence.player.audio.LoopingAudioSink
 
 /** The two decks share the same setup: DJ effects, then a tap feeding the visualizer. */
 object Decks {
     val fxA = DjFxProcessor()
     val fxB = DjFxProcessor()
+    /** Sample-accurate loop engines, set when each deck's player is built. */
+    @Volatile var loopA: LoopingAudioSink? = null
+    @Volatile var loopB: LoopingAudioSink? = null
 }
 
 @OptIn(UnstableApi::class)
@@ -33,7 +37,7 @@ object PlayerFactory {
                 context: Context,
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
-            ): AudioSink = DefaultAudioSink.Builder(context)
+            ): AudioSink = LoopingAudioSink(DefaultAudioSink.Builder(context)
                 .setAudioProcessors(arrayOf<AudioProcessor>(fx, TeeAudioProcessor(tap)))
                 // Smaller output buffer so faders, EQ and pads respond faster (default is 250–750 ms).
                 .setAudioTrackBufferSizeProvider(
@@ -43,6 +47,7 @@ object PlayerFactory {
                         .build()
                 )
                 .build()
+            ).also { if (deckB) Decks.loopB = it else Decks.loopA = it }
         }
         return ExoPlayer.Builder(context, renderers)
             .setAudioAttributes(

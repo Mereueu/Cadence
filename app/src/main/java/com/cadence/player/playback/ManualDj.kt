@@ -126,6 +126,7 @@ object ManualDj {
     private fun player(side: Side): ExoPlayer? = if (side == Side.A) AutoDj.playerA else AutoDj.playerB
     private fun fx(side: Side) = if (side == Side.A) Decks.fxA else Decks.fxB
     private fun analysis(side: Side): TrackAnalysis? = decks[side]?.songId?.let { AnalysisManager.get(it) }
+    private fun loopSink(side: Side) = if (side == Side.A) Decks.loopA else Decks.loopB
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -138,6 +139,9 @@ object ManualDj {
         decks[Side.B] = decks[Side.B]!!.copy(volume = 1f)
         crossfader = if (AutoDj.playerB?.isPlaying == true) 0.5f else 0f
         note = null
+        // Keep recent audio so loops can start on a beat that has already played.
+        Decks.loopA?.setRecording(true)
+        Decks.loopB?.setRecording(true)
         loop?.cancel()
         loop = scope.launch {
             while (isActive) {
@@ -157,6 +161,11 @@ object ManualDj {
         if (!_state.value.active) return
         loop?.cancel()
         loop = null
+        for (side in Side.entries) {
+            loopSink(side)?.exitLoop(slip = true)
+            loopSink(side)?.setRecording(false)
+            decks[side] = decks[side]!!.copy(loopStartMs = null, loopEndMs = null, loopBeats = 0f, rolling = false)
+        }
         val pa = AutoDj.playerA
         val pb = AutoDj.playerB
         val bAudible = pb != null && pb.isPlaying && (pa?.isPlaying != true || crossfader > 0.5f)
@@ -188,7 +197,7 @@ object ManualDj {
 
     fun load(side: Side, song: Song) {
         val p = player(side) ?: return
-        clearLoop(side)
+        dropLoop(side)
         if (side == Side.A) {
             // Keep the queue: put the song right after the current one and jump to it, paused.
             val insertAt = if (p.mediaItemCount == 0) 0 else p.currentMediaItemIndex + 1
@@ -242,11 +251,13 @@ object ManualDj {
         val p = player(side) ?: return
         val d = decks[side] ?: return
         if (p.isPlaying) {
+            dropLoop(side)
             p.pause()
             p.seekTo(d.cueMs)
         } else {
             val at = snapBeat(side, p.currentPosition)
-            decks[side] = d.copy(cueMs = at)
+            dropLoop(side)
+            decks[side] = decks[side]!!.copy(cueMs = at)
             p.seekTo(at)
         }
     }
@@ -254,6 +265,7 @@ object ManualDj {
     fun seek(side: Side, ms: Long) {
         val p = player(side) ?: return
         val d = decks[side] ?: return
+        dropLoop(side)
         p.seekTo(ms.coerceIn(0L, (d.durationMs - 100).coerceAtLeast(0L)))
     }
 
@@ -294,8 +306,16 @@ object ManualDj {
             var diff = fo - fm
             if (diff > 0.5) diff -= 1.0
             if (diff < -0.5) diff += 1.0
-            pm.seekTo(pm.currentPosition + (diff * me.beatMs).roundToLong())
+            if (decks[side]!!.loopStartMs != null) {
+                // Looping: slide the loop back within its own history instead of seeking.
+                var shiftMs = diff * me.beatMs
+                if (shiftMs > 0) shiftMs -= me.beatMs
+                loopSink(side)?.shiftLoop(shiftMs)
+            } else {
+                pm.seekTo(pm.currentPosition + (diff * me.beatMs).roundToLong())
+            }
         } else if (!pm.isPlaying && po.isPlaying) {
+            dropLoop(side)
             // Paused: align to the other deck's bar so pressing play lands on the beat.
             val fo = frac(them.beatAt(po.currentPosition) / 4.0)
             val bar = Math.floor(me.beatAt(pm.currentPosition) / 4.0)
@@ -316,6 +336,7 @@ object ManualDj {
         } else {
             // One full turn ≈ 1.8 s, like a record at 33⅓ rpm.
             val ms = (degrees / 360f * 1800f).toLong()
+            if (decks[side]?.loopStartMs != null) dropLoop(side)
             p.seekTo((p.currentPosition + ms).coerceIn(0L, (decks[side]!!.durationMs - 50).coerceAtLeast(0L)))
         }
     }
@@ -332,8 +353,10 @@ object ManualDj {
             decks[side] = d.copy(hotCues = cues, autoCues = false)
             d.songId?.let { saveCues(it, cues) }
         } else {
+            val target = quantized(side, p, existing)
+            dropLoop(side)
             if (d.slip && p.isPlaying) beginSlip(side, p)
-            p.seekTo(quantized(side, p, existing))
+            p.seekTo(target)
             if (!p.isPlaying) p.play()
         }
     }
@@ -374,13 +397,21 @@ object ManualDj {
     /** Beat jump: moves the playhead by [beats] beats (negative = back), keeping the beat phase. */
     fun beatJump(side: Side, beats: Int) {
         val p = player(side) ?: return
+        val d = decks[side] ?: return
         val beatMs = analysis(side)?.beatMs ?: 500.0
-        seek(side, p.currentPosition + (beats * beatMs).roundToLong())
-        // Keep an active loop travelling with the jump.
-        val d = decks[side]!!
-        if (d.loopStartMs != null && d.loopEndMs != null) {
-            val shift = (beats * beatMs).roundToLong()
-            decks[side] = d.copy(loopStartMs = d.loopStartMs + shift, loopEndMs = d.loopEndMs + shift)
+        val target = (p.currentPosition + beats * beatMs).roundToLong().coerceIn(0L, (d.durationMs - 100).coerceAtLeast(0L))
+        val looping = d.loopStartMs != null && !d.rolling && d.loopBeats > 0f
+        val loopBeats = d.loopBeats
+        dropLoop(side)
+        p.seekTo(target)
+        if (looping) {
+            // The loop travels with the jump: it restarts on the first beat after landing, same length.
+            val start = nextBeat(side, target + 30)
+            val lengthMs = loopBeats * beatMs
+            loopSink(side)?.setLoop(start, lengthMs, slip = d.slip, resize = false)
+            decks[side] = decks[side]!!.copy(
+                loopStartMs = start, loopEndMs = start + lengthMs.roundToLong(), loopBeats = loopBeats, rolling = false,
+            )
         }
     }
 
@@ -388,16 +419,19 @@ object ManualDj {
     fun rollStart(side: Side, beats: Float) {
         val p = player(side) ?: return
         if (!p.isPlaying) return
-        beginSlip(side, p)
         val beatMs = analysis(side)?.beatMs ?: 500.0
         val start = snapBeat(side, p.currentPosition, floor = true)
-        decks[side] = decks[side]!!.copy(loopStartMs = start, loopEndMs = start + (beats * beatMs).roundToLong(), loopBeats = beats, rolling = true)
+        val lengthMs = beats * beatMs
+        loopSink(side)?.setLoop(start, lengthMs, slip = true, resize = false)
+        decks[side] = decks[side]!!.copy(
+            loopStartMs = start, loopEndMs = start + lengthMs.roundToLong(), loopBeats = beats, rolling = true,
+        )
     }
 
     fun rollEnd(side: Side) {
         if (decks[side]?.rolling != true) return
+        loopSink(side)?.exitLoop(slip = true)
         decks[side] = decks[side]!!.copy(loopStartMs = null, loopEndMs = null, loopBeats = 0f, rolling = false)
-        endSlip(side)
     }
 
     fun shiftKey(side: Side, delta: Int) {
@@ -452,6 +486,10 @@ object ManualDj {
         val d = decks[side]!!
         if (d.slip) endSlip(side)
         decks[side] = d.copy(slip = !d.slip)
+        // An active loop picks up the new slip setting for when it is released.
+        val ls = d.loopStartMs
+        val le = d.loopEndMs
+        if (ls != null && le != null && !d.rolling) loopSink(side)?.setLoop(ls, (le - ls).toDouble(), slip = !d.slip, resize = true)
     }
 
     fun toggleQuantize() {
@@ -475,25 +513,37 @@ object ManualDj {
         d.songId?.let { saveCues(it, cues) }
     }
 
-    /** Starts (or resizes) a loop of [beats] beats from the current beat. */
+    /**
+     * Starts (or resizes) a loop of [beats] beats from the current beat. The loop runs
+     * sample-accurately in the audio output, so it repeats with no gap and stays exactly on the
+     * beat of a deck it is synced to.
+     */
     fun loop(side: Side, beats: Float) {
         val p = player(side) ?: return
         val d = decks[side] ?: return
-        val a = analysis(side)
-        val beatMs = a?.beatMs ?: 500.0
-        val start = d.loopStartMs ?: snapBeat(side, p.currentPosition, floor = true)
-        val end = start + (beats * beatMs).roundToLong()
-        if (d.slip && p.isPlaying) beginSlip(side, p)
-        decks[side] = d.copy(loopStartMs = start, loopEndMs = end, loopBeats = beats, rolling = false)
+        val beatMs = analysis(side)?.beatMs ?: 500.0
+        val resize = d.loopStartMs != null && !d.rolling
+        val start = if (resize) d.loopStartMs!! else snapBeat(side, p.currentPosition, floor = true)
+        val lengthMs = beats * beatMs
+        loopSink(side)?.setLoop(start, lengthMs, slip = d.slip, resize = resize)
+        decks[side] = d.copy(loopStartMs = start, loopEndMs = start + lengthMs.roundToLong(), loopBeats = beats, rolling = false)
     }
 
     fun halveLoop(side: Side) = decks[side]?.loopBeats?.takeIf { it > 0f }?.let { loop(side, (it / 2f).coerceAtLeast(0.125f)) }
     fun doubleLoop(side: Side) = decks[side]?.loopBeats?.takeIf { it > 0f }?.let { loop(side, (it * 2f).coerceAtMost(32f)) }
 
+    /** Leaves the loop: with slip on, jump to where the track would be; otherwise play on from here. */
     fun clearLoop(side: Side) {
-        val had = decks[side]!!.loopStartMs != null
-        decks[side] = decks[side]!!.copy(loopStartMs = null, loopEndMs = null, loopBeats = 0f, rolling = false)
-        if (had && decks[side]!!.slip) endSlip(side)
+        val d = decks[side]!!
+        if (d.loopStartMs != null) loopSink(side)?.exitLoop(slip = d.slip || d.rolling)
+        decks[side] = d.copy(loopStartMs = null, loopEndMs = null, loopBeats = 0f, rolling = false)
+    }
+
+    /** Ends any loop at once, before a seek (cue, hot cue, needle search, load). */
+    private fun dropLoop(side: Side) {
+        val d = decks[side] ?: return
+        if (d.loopStartMs != null) loopSink(side)?.exitLoop(slip = true)
+        decks[side] = d.copy(loopStartMs = null, loopEndMs = null, loopBeats = 0f, rolling = false)
     }
 
     // ------------------------------------------------------------------ mixer
@@ -563,10 +613,15 @@ object ManualDj {
                 d = d.copy(hotCues = autoCues(an), autoCues = true)
             }
 
-            // Loop.
-            val ls = d.loopStartMs; val le = d.loopEndMs
+            // Loops run inside the audio output (LoopingAudioSink). Mirror its real bounds, which can
+            // move on by one loop length if the start is no longer in history (e.g. after a seek).
+            val sink = loopSink(side)
+            if (sink != null && sink.loopActive && d.loopStartMs != null && sink.loopStartMs >= 0 &&
+                (sink.loopStartMs != d.loopStartMs || sink.loopEndMs != d.loopEndMs)
+            ) {
+                d = d.copy(loopStartMs = sink.loopStartMs, loopEndMs = sink.loopEndMs)
+            }
             val pos = p.currentPosition
-            if (ls != null && le != null && p.isPlaying && pos >= le - 8) p.seekTo(ls + (pos - le).coerceAtLeast(0L))
 
             // EQ, filter, echo.
             val fx = fx(side)
@@ -634,6 +689,13 @@ object ManualDj {
     }
 
     private fun frac(v: Double): Double = v - Math.floor(v)
+
+    /** The first beat at or after [ms] (or [ms] itself without analysis). */
+    private fun nextBeat(side: Side, ms: Long): Long {
+        val a = analysis(side) ?: return ms
+        val n = Math.ceil(a.beatAt(ms))
+        return (a.firstDownbeatMs + n * a.beatMs).roundToLong().coerceAtLeast(0L)
+    }
 
     private fun autoCues(a: TrackAnalysis): List<Long?> {
         val picks = mutableListOf<Long>()
