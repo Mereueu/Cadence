@@ -1104,14 +1104,14 @@ private fun Channel(sc: Sc, side: Side, d: ManualDj.Deck) {
 }
 
 @Composable
-private fun Knob(sc: Sc, value: Float, label: String, acc: Color, size: Dp? = null, onChange: (Float) -> Unit) {
+private fun Knob(sc: Sc, value: Float, label: String, acc: Color, knobSize: Dp? = null, onChange: (Float) -> Unit) {
     val current by rememberUpdatedState(value)
     val change by rememberUpdatedState(onChange)
     var dragValue by remember { mutableFloatStateOf(value) }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Canvas(
             Modifier
-                .size(size ?: sc.d(30))
+                .size(knobSize ?: sc.d(30))
                 .pointerInput(label) {
                     detectTapGestures(onDoubleTap = { change(0.5f) })
                 }
