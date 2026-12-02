@@ -3,7 +3,7 @@
 An offline music player and DJ app for Android, built with Jetpack Compose and Media3.
 Your music never leaves your phone. The app has no ads, no account and no tracking.
 
-**Current version: 1.6.1**
+**Current version: 1.7.0**
 
 ---
 
@@ -36,16 +36,17 @@ Your music never leaves your phone. The app has no ads, no account and no tracki
 - **Formats:** plays MP3, AAC/M4A, **FLAC**, **WAV**, OGG, Opus, AIFF and more. It also handles "Open with" from file managers.
 
 ## DJ decks
-A full-screen, landscape two-deck setup in a **Neon Club** style. Open it from **More → DJ decks**.
+A full-screen, landscape two-deck setup in a **Neon Club** style, laid out like a rekordbox performance screen. Open it from **More → DJ decks**.
 
 | Section | What you get |
 |---|---|
-| Decks | Jog wheels with spinning artwork and a position ring. Turn a jog while playing to nudge the tempo; turn it while paused to scrub. Play, CUE (CDJ-style), pitch fader (±4 / 8 / 16 %) and SYNC (tempo + beat phase) |
-| Pads | **Hot cues** (4 per deck, saved per song, set automatically from the song's sections), **loop rolls** (¼ to 2 beats) and **beat jump** (±4 / ±16 beats) |
-| Loops | 1 / 2 / 4 / 8-beat loops, with halve, double and exit |
-| Modern features | **Key sync** and key shift (♭ / ♯) without changing tempo, **slip mode**, **quantize**, a **smart crossfader** (swaps bass and filters the outgoing deck) and a **cut** curve for scratch-style mixing |
-| Mixer | 3-band EQ with full kill, filter (low-pass ↔ high-pass), channel faders, level meters, beat-synced **echo** (¼ to 1 beat), and quick **INST / VOX** stems (an approximation based on stereo placement and frequency, not AI separation) |
-| Waveforms | Scrolling 3-band waveforms with a beat grid, cue and loop markers, plus a whole-track overview coloured by section (intro, build, drop, breakdown, outro). Tap the overview to jump |
+| Deck info | Title and artist (tap to load), tempo with pitch %, **key in its Camelot colour** with a dot showing how well it mixes with the other deck, a **phrase countdown** (e.g. "DROP 7.3" bars.beats to the next drop), and remaining time that flashes red in the last 30 seconds |
+| Waveforms | Both decks stacked on the same time scale with a **phase meter** between them, so you can see the beats line up. rekordbox-style **3-band colours** (blue lows, orange mids, white highs) or neon deck colours, red bar lines, hot-cue flags, loop region and memory cue. **Pinch to zoom**, double-tap to reset, drag to nudge (playing) or scrub (paused). Above and below, a phrase-coloured overview of the whole track; tap it to jump |
+| Decks | Jog wheels with spinning artwork, a position ring with loop arc and cue marker that flashes red near the end. Turn a jog while playing to nudge, while paused to scrub. Play, CUE (CDJ-style), pitch fader (±4 / 8 / 16 %) and SYNC (tempo + beat phase) |
+| Performance pads | 8 pads per deck with five modes: **Hot Cue** (A–H, saved per song; set automatically and labelled by phrase: START, BUILD, DROP, BREAK, OUTRO), **Beat Loop** (¼ to 32 beats), **Beat Jump** (±1, 4, 16, 32), **Roll** (1/16 to 8, with slip) and **Key Shift** (−3 to +3, original, match) |
+| Loops | **Seamless, sample-accurate loops** that stay on the beat of a synced deck: no gap on repeat and no drift. CDJ-style auto loop (½ · LOOP n · ×2). Without slip, leaving a loop plays on from where you are; with slip, it jumps to where the track would have been |
+| Modern features | **Key sync** (press again for the original key), **slip mode**, **quantize**, a **smart crossfader** (swaps bass and filters the outgoing deck) and a **cut** curve for scratch-style mixing |
+| Mixer | 3-band EQ with full kill, filter (low-pass ↔ high-pass), channel faders, level meters, quick **INST / VOX** stems (an approximation based on stereo placement and frequency, not AI separation), and **Beat FX** echo per channel with beat length (¼ to 1) and depth |
 | Loading | Tap a deck's title. **MATCHES** suggests songs whose key and tempo fit the other deck |
 
 When you leave the decks, a song playing on deck B moves to the main player without a gap.

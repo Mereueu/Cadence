@@ -44,6 +44,10 @@ object ManualDj {
 
     enum class Side { A, B }
 
+    const val CUE_COUNT = 8
+    private val NO_CUES: List<Long?> = List(CUE_COUNT) { null }
+    private val NO_LABELS: List<String?> = List(CUE_COUNT) { null }
+
     data class Deck(
         val songId: Long? = null,
         val title: String = "",
@@ -57,7 +61,12 @@ object ManualDj {
         /** Effective speed including jog bends. */
         val speed: Float = 1f,
         val cueMs: Long = 0L,
-        val hotCues: List<Long?> = listOf(null, null, null, null),
+        /** Eight hot cues (A–H), like rekordbox performance pads. */
+        val hotCues: List<Long?> = NO_CUES,
+        /** Phrase names for cues placed automatically ("DROP", "BREAK"…), shown on the pads. */
+        val cueLabels: List<String?> = NO_LABELS,
+        /** Size of the one-button auto loop (½ and ×2 change it). */
+        val autoLoopBeats: Float = 4f,
         val loopStartMs: Long? = null,
         val loopEndMs: Long? = null,
         val loopBeats: Float = 0f,
@@ -93,6 +102,8 @@ object ManualDj {
         val sharpCurve: Boolean = false,
         val pitchRange: Int = 8,
         val echoBeats: Float = 0.5f,
+        /** Beat FX depth 0..1 (wet level and feedback of the echo). */
+        val fxDepth: Float = 0.6f,
         val note: String? = null,
         val quantize: Boolean = true,
         val smartFader: Boolean = false,
@@ -113,6 +124,7 @@ object ManualDj {
     private var sharp = false
     private var range = 8
     private var echoBeats = 0.5f
+    private var fxDepth = 0.6f
     private var note: String? = null
     private var quantize = true
     private var smart = false
@@ -214,7 +226,7 @@ object ManualDj {
         val start = AnalysisManager.get(song.id)?.firstDownbeatMs ?: 0L
         decks[side] = decks[side]!!.copy(
             songId = song.id, title = song.title, artist = song.artist, durationMs = song.duration,
-            positionMs = start, cueMs = start, hotCues = cues, playing = false, synced = false, pitch = 0f,
+            positionMs = start, cueMs = start, hotCues = cues, cueLabels = NO_LABELS, playing = false, synced = false, pitch = 0f,
             keyShift = 0, keySynced = false, keyBeforeSync = 0, autoCues = false, rolling = false,
         )
         slipBase[side] = null
@@ -350,7 +362,8 @@ object ManualDj {
         if (existing == null) {
             val at = snapBeat(side, p.currentPosition)
             val cues = d.hotCues.toMutableList().also { it[index] = at }
-            decks[side] = d.copy(hotCues = cues, autoCues = false)
+            val labels = d.cueLabels.toMutableList().also { it[index] = null }
+            decks[side] = d.copy(hotCues = cues, cueLabels = labels, autoCues = false)
             d.songId?.let { saveCues(it, cues) }
         } else {
             val target = quantized(side, p, existing)
@@ -509,7 +522,8 @@ object ManualDj {
     fun clearHotCue(side: Side, index: Int) {
         val d = decks[side] ?: return
         val cues = d.hotCues.toMutableList().also { it[index] = null }
-        decks[side] = d.copy(hotCues = cues)
+        val labels = d.cueLabels.toMutableList().also { it[index] = null }
+        decks[side] = d.copy(hotCues = cues, cueLabels = labels)
         d.songId?.let { saveCues(it, cues) }
     }
 
@@ -579,6 +593,40 @@ object ManualDj {
         echoBeats = beats
     }
 
+    fun setFxDepth(value: Float) {
+        fxDepth = value.coerceIn(0f, 1f)
+    }
+
+    /** Key shift pads: sets the shift directly (−6…+6 semitones). */
+    fun setKeyShift(side: Side, semitones: Int) {
+        decks[side] = decks[side]!!.copy(keyShift = semitones.coerceIn(-6, 6), keySynced = false)
+    }
+
+    /** The one-button auto loop (CDJ "4 BEAT LOOP"): on with the current size, or off. */
+    fun toggleAutoLoop(side: Side) {
+        val d = decks[side] ?: return
+        if (d.loopStartMs != null && !d.rolling) clearLoop(side) else loop(side, d.autoLoopBeats)
+    }
+
+    /** ½ and ×2: change the auto-loop size, resizing an active loop too. */
+    fun scaleAutoLoop(side: Side, factor: Float) {
+        val d = decks[side] ?: return
+        val beats = (d.autoLoopBeats * factor).coerceIn(1f / 16f, 32f)
+        decks[side] = d.copy(autoLoopBeats = beats)
+        if (d.loopStartMs != null && !d.rolling) loop(side, beats)
+    }
+
+    /** Dragging the waveform: nudges the tempo while playing, scrubs while paused. [deltaMs] is song time. */
+    fun dragWaveform(side: Side, deltaMs: Float) {
+        val p = player(side) ?: return
+        if (p.isPlaying) {
+            bend[side] = (deltaMs / 400f).coerceIn(-0.08f, 0.08f)
+            bendUntil[side] = SystemClock.elapsedRealtime() + 90
+        } else {
+            jog(side, deltaMs / 1800f * 360f)
+        }
+    }
+
     fun consumeNote() {
         note = null
         publish(_state.value.active)
@@ -591,7 +639,9 @@ object ManualDj {
         for (side in Side.entries) {
             val p = player(side) ?: continue
             var d = decks[side] ?: continue
-            if (d.songId != null && d.hotCues.size < 4) d = d.copy(hotCues = listOf(null, null, null, null))
+            if (d.songId != null && d.hotCues.size < CUE_COUNT) {
+                d = d.copy(hotCues = d.hotCues + List(CUE_COUNT - d.hotCues.size) { null }, cueLabels = NO_LABELS)
+            }
 
             // Deck A can change song underneath us (end of track, notification skip).
             if (side == Side.A) {
@@ -610,7 +660,8 @@ object ManualDj {
             // Automatic hot cues from the phrase analysis (intro end, drop, breakdown, outro) when none are saved.
             val an = analysis(side)
             if (an != null && d.songId != null && d.hotCues.all { it == null } && !d.autoCues) {
-                d = d.copy(hotCues = autoCues(an), autoCues = true)
+                val (cues, labels) = autoCues(an)
+                d = d.copy(hotCues = cues, cueLabels = labels, autoCues = true)
             }
 
             // Loops run inside the audio output (LoopingAudioSink). Mirror its real bounds, which can
@@ -636,8 +687,8 @@ object ManualDj {
             }
             val beatMs = analysis(side)?.beatMs ?: 500.0
             fx.echoDelayMs = (beatMs * echoBeats / speed).toFloat().coerceIn(40f, 1900f)
-            fx.echoFeedback = 0.5f
-            fx.echoWet = if (d.echo) 0.6f else 0f
+            fx.echoFeedback = 0.3f + fxDepth * 0.4f
+            fx.echoWet = if (d.echo) 0.15f + fxDepth * 0.75f else 0f
             fx.gain = Normalizer.gainFor(d.songId)
             fx.stemMode = d.stem
 
@@ -697,21 +748,42 @@ object ManualDj {
         return (a.firstDownbeatMs + n * a.beatMs).roundToLong().coerceAtLeast(0L)
     }
 
-    private fun autoCues(a: TrackAnalysis): List<Long?> {
-        val picks = mutableListOf<Long>()
-        picks += a.firstDownbeatMs
-        if (a.introEndMs > 0) picks += a.introEndMs
-        a.sections.firstOrNull { it.type == com.cadence.player.audio.SectionType.DROP }?.let { picks += it.startMs }
-        a.sections.firstOrNull { it.type == com.cadence.player.audio.SectionType.BREAKDOWN }?.let { picks += it.startMs }
-        if (a.outroStartMs < a.durationMs) picks += a.outroStartMs
-        val unique = picks.distinct().sorted().take(4)
-        return List(4) { unique.getOrNull(it) }
+    /**
+     * Automatic hot cues from the phrase analysis, like rekordbox's automatic cue creation:
+     * the first downbeat, then the start of each new phrase (build, drop, breakdown, outro),
+     * each labelled so the pad says what it jumps to.
+     */
+    private fun autoCues(a: TrackAnalysis): Pair<List<Long?>, List<String?>> {
+        val picks = mutableListOf<Pair<Long, String>>()
+        picks += a.firstDownbeatMs to "START"
+        var last: com.cadence.player.audio.SectionType? = null
+        for (sec in a.sections) {
+            if (sec.type != last && sec.startMs > a.firstDownbeatMs + 1000) {
+                val label = when (sec.type) {
+                    com.cadence.player.audio.SectionType.INTRO -> "INTRO"
+                    com.cadence.player.audio.SectionType.GROOVE -> "GROOVE"
+                    com.cadence.player.audio.SectionType.BUILD -> "BUILD"
+                    com.cadence.player.audio.SectionType.DROP -> "DROP"
+                    com.cadence.player.audio.SectionType.BREAKDOWN -> "BREAK"
+                    com.cadence.player.audio.SectionType.OUTRO -> "OUTRO"
+                }
+                picks += sec.startMs to label
+            }
+            last = sec.type
+        }
+        // Prefer the musically important points when there are more phrases than pads.
+        val priority = mapOf("START" to 0, "DROP" to 1, "BREAK" to 2, "BUILD" to 3, "OUTRO" to 4, "GROOVE" to 5, "INTRO" to 6)
+        val chosen = picks.distinctBy { it.first / 500 }
+            .sortedBy { priority[it.second] ?: 9 }
+            .take(CUE_COUNT)
+            .sortedBy { it.first }
+        return List(CUE_COUNT) { chosen.getOrNull(it)?.first } to List(CUE_COUNT) { chosen.getOrNull(it)?.second }
     }
 
     private fun publish(active: Boolean) {
         _state.value = State(
             active = active, a = decks[Side.A]!!, b = decks[Side.B]!!, crossfader = crossfader,
-            sharpCurve = sharp, pitchRange = range, echoBeats = echoBeats, note = note,
+            sharpCurve = sharp, pitchRange = range, echoBeats = echoBeats, fxDepth = fxDepth, note = note,
             quantize = quantize, smartFader = smart,
         )
     }
@@ -719,9 +791,9 @@ object ManualDj {
     // ------------------------------------------------------------------ hot cue storage
 
     private fun loadCues(songId: Long): List<Long?> = runCatching {
-        val arr = JSONArray(prefs?.getString("cues_$songId", null) ?: return listOf(null, null, null, null))
-        List(4) { i -> if (i < arr.length() && !arr.isNull(i)) arr.getLong(i) else null }
-    }.getOrDefault(listOf(null, null, null, null))
+        val arr = JSONArray(prefs?.getString("cues_$songId", null) ?: return NO_CUES)
+        List(CUE_COUNT) { i -> if (i < arr.length() && !arr.isNull(i)) arr.getLong(i) else null }
+    }.getOrDefault(NO_CUES)
 
     private fun saveCues(songId: Long, cues: List<Long?>) {
         val arr = JSONArray()
