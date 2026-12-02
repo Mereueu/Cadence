@@ -3,7 +3,7 @@
 An offline music player and DJ app for Android, built with Jetpack Compose and Media3.
 Your music never leaves your phone. The app has no ads, no account and no tracking.
 
-**Current version: 1.7.0**
+**Current version: 1.7.1**
 
 ---
 
@@ -41,7 +41,7 @@ A full-screen, landscape two-deck setup in a **Neon Club** style, laid out like 
 | Section | What you get |
 |---|---|
 | Deck info | Title and artist (tap to load), tempo with pitch %, **key in its Camelot colour** with a dot showing how well it mixes with the other deck, a **phrase countdown** (e.g. "DROP 7.3" bars.beats to the next drop), and remaining time that flashes red in the last 30 seconds |
-| Waveforms | Both decks stacked on the same time scale with a **phase meter** between them, so you can see the beats line up. rekordbox-style **3-band colours** (blue lows, orange mids, white highs) or neon deck colours, red bar lines, hot-cue flags, loop region and memory cue. **Pinch to zoom**, double-tap to reset, drag to nudge (playing) or scrub (paused). Above and below, a phrase-coloured overview of the whole track; tap it to jump |
+| Waveforms | Two large waveforms drawn like the Auto DJ screen (lows in the middle, mids and highs outside, 8-bar phrase lines), stacked on the same time scale with a **phase meter** between them so you can see the beats line up. **CLEAN** white or rekordbox-style **3-band colours** (blue lows, orange mids, white highs), hot-cue flags, loop region and memory cue. **Pinch to zoom**, double-tap to reset, drag to nudge (playing) or scrub (paused). Above and below, a phrase-coloured overview of the whole track; tap it to jump |
 | Decks | Jog wheels with spinning artwork, a position ring with loop arc and cue marker that flashes red near the end. Turn a jog while playing to nudge, while paused to scrub. Play, CUE (CDJ-style), pitch fader (±4 / 8 / 16 %) and SYNC (tempo + beat phase) |
 | Performance pads | 8 pads per deck with five modes: **Hot Cue** (A–H, saved per song; set automatically and labelled by phrase: START, BUILD, DROP, BREAK, OUTRO), **Beat Loop** (¼ to 32 beats), **Beat Jump** (±1, 4, 16, 32), **Roll** (1/16 to 8, with slip) and **Key Shift** (−3 to +3, original, match) |
 | Loops | **Seamless, sample-accurate loops** that stay on the beat of a synced deck: no gap on repeat and no drift. CDJ-style auto loop (½ · LOOP n · ×2). Without slip, leaving a loop plays on from where you are; with slip, it jumps to where the track would have been |
