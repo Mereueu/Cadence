@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
 import androidx.annotation.OptIn
+import androidx.compose.runtime.Immutable
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -48,11 +50,15 @@ object ManualDj {
     private val NO_CUES: List<Long?> = List(CUE_COUNT) { null }
     private val NO_LABELS: List<String?> = List(CUE_COUNT) { null }
 
+    /**
+     * Everything shown on one deck except the playhead, which moves all the time: screens read that
+     * from [positionMs] once per frame, so the rest of the deck is only redrawn when it changes.
+     */
+    @Immutable
     data class Deck(
         val songId: Long? = null,
         val title: String = "",
         val artist: String = "",
-        val positionMs: Long = 0L,
         val durationMs: Long = 0L,
         val playing: Boolean = false,
         val ready: Boolean = false,
@@ -94,6 +100,7 @@ object ManualDj {
         val rolling: Boolean = false,
     )
 
+    @Immutable
     data class State(
         val active: Boolean = false,
         val a: Deck = Deck(),
@@ -128,7 +135,14 @@ object ManualDj {
     private var note: String? = null
     private var quantize = true
     private var smart = false
-    private var publishTick = 0
+    // Beat lock: after SYNC, keeps the deck on the other deck's beat with small tempo corrections.
+    private val beatLock = mutableMapOf(Side.A to false, Side.B to false)
+    private val lockBend = mutableMapOf(Side.A to 0f, Side.B to 0f)
+    private val lockHoldUntil = mutableMapOf(Side.A to 0L, Side.B to 0L)
+    private val smoothers = mapOf(Side.A to PositionSmoother(), Side.B to PositionSmoother())
+    private val smoothPos = mutableMapOf(Side.A to 0.0, Side.B to 0.0)
+    private var lastTickNs = 0L
+    private val shownError = mutableMapOf<Side, PlaybackException?>(Side.A to null, Side.B to null)
     // Slip: where the track "really" is while a loop, roll or held cue plays something else.
     private val slipBase = mutableMapOf<Side, Long?>(Side.A to null, Side.B to null)
     private val slipStart = mutableMapOf(Side.A to 0L, Side.B to 0L)
@@ -139,6 +153,9 @@ object ManualDj {
     private fun fx(side: Side) = if (side == Side.A) Decks.fxA else Decks.fxB
     private fun analysis(side: Side): TrackAnalysis? = decks[side]?.songId?.let { AnalysisManager.get(it) }
     private fun loopSink(side: Side) = if (side == Side.A) Decks.loopA else Decks.loopB
+
+    /** Where the deck is in its song right now. Cheap; meant to be read once per frame. */
+    fun positionMs(side: Side): Long = player(side)?.currentPosition ?: 0L
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -158,7 +175,7 @@ object ManualDj {
         loop = scope.launch {
             while (isActive) {
                 runCatching { tick() }
-                if (++publishTick % 2 == 0) publish(true)
+                publish(true)
                 delay(16L)
             }
         }
@@ -176,6 +193,9 @@ object ManualDj {
         for (side in Side.entries) {
             loopSink(side)?.exitLoop(slip = true)
             loopSink(side)?.setRecording(false)
+            beatLock[side] = false
+            lockBend[side] = 0f
+            smoothers[side]!!.reset()
             decks[side] = decks[side]!!.copy(loopStartMs = null, loopEndMs = null, loopBeats = 0f, rolling = false)
         }
         val pa = AutoDj.playerA
@@ -226,10 +246,13 @@ object ManualDj {
         val start = AnalysisManager.get(song.id)?.firstDownbeatMs ?: 0L
         decks[side] = decks[side]!!.copy(
             songId = song.id, title = song.title, artist = song.artist, durationMs = song.duration,
-            positionMs = start, cueMs = start, hotCues = cues, cueLabels = NO_LABELS, playing = false, synced = false, pitch = 0f,
+            cueMs = start, hotCues = cues, cueLabels = NO_LABELS, playing = false, synced = false, pitch = 0f,
             keyShift = 0, keySynced = false, keyBeforeSync = 0, autoCues = false, rolling = false,
         )
         slipBase[side] = null
+        beatLock[side] = false
+        lockBend[side] = 0f
+        smoothers[side]!!.reset()
         p.playbackParameters = PlaybackParameters(1f)
         if (start > 0) p.seekTo(start)
         note = "Loaded “${song.title}” on deck ${side.name}"
@@ -240,7 +263,7 @@ object ManualDj {
         val meta = p.currentMediaItem?.mediaMetadata
         return copy(
             songId = id, title = meta?.title?.toString() ?: "", artist = meta?.artist?.toString() ?: "",
-            durationMs = p.duration.takeIf { it != C.TIME_UNSET } ?: 0L, positionMs = p.currentPosition,
+            durationMs = p.duration.takeIf { it != C.TIME_UNSET } ?: 0L,
             playing = p.isPlaying, hotCues = loadCues(id), cueMs = p.currentPosition,
             pitch = ((p.playbackParameters.speed - 1f) * 100f / range).coerceIn(-1f, 1f),
         )
@@ -285,10 +308,20 @@ object ManualDj {
 
     fun setPitch(side: Side, value: Float) {
         decks[side] = decks[side]!!.copy(pitch = value.coerceIn(-1f, 1f), synced = false)
+        beatLock[side] = false
     }
 
+    /** Changes how far the pitch fader reaches. The tempo being heard stays the same. */
     fun setPitchRange(pct: Int) {
+        val old = range
         range = pct
+        for (side in Side.entries) {
+            val d = decks[side]!!
+            val wanted = d.pitch * old / pct
+            val fits = abs(wanted) <= 1f
+            decks[side] = d.copy(pitch = wanted.coerceIn(-1f, 1f), synced = d.synced && fits)
+            if (!fits) beatLock[side] = false
+        }
     }
 
     /** Matches this deck's tempo to the other deck and lines its beats up with the other deck's. */
@@ -302,37 +335,36 @@ object ManualDj {
             note = "Sync needs both songs analysed — open the song once on Auto DJ or wait a moment"
             return
         }
-        val otherSpeed = po.playbackParameters.speed
-        val targetBpm = them.bpm * otherSpeed
-        val ratio = com.cadence.player.audio.Camelot.tempoRatio(me.bpm, targetBpm)
-        val pct = (ratio - 1f) * 100f
+        // The other deck's steady tempo, without a momentary jog bend.
+        val otherSpeed = 1f + decks[other]!!.pitch * range / 100f
+        val pct = DjMath.syncPercent(me.bpm, them.bpm, otherSpeed)
         if (abs(pct) > range) {
             note = "Tempo too far apart (${"%.1f".format(pct)}%) for ±$range% — widen the pitch range"
             return
         }
         decks[side] = decks[side]!!.copy(pitch = pct / range, synced = true)
+        val ratio = DjMath.beatRatio(me.bpm * (1.0 + pct / 100.0), them.bpm.toDouble() * otherSpeed) ?: 1.0
         // Phase: put this deck at the same position within the beat as the other deck.
         if (pm.isPlaying && po.isPlaying) {
-            val fo = frac(them.beatAt(po.currentPosition))
-            val fm = frac(me.beatAt(pm.currentPosition))
-            var diff = fo - fm
-            if (diff > 0.5) diff -= 1.0
-            if (diff < -0.5) diff += 1.0
+            val error = DjMath.phaseError(me.beatAt(pm.currentPosition), them.beatAt(po.currentPosition), ratio)
             if (decks[side]!!.loopStartMs != null) {
                 // Looping: slide the loop back within its own history instead of seeking.
-                var shiftMs = diff * me.beatMs
-                if (shiftMs > 0) shiftMs -= me.beatMs
-                loopSink(side)?.shiftLoop(shiftMs)
-            } else {
-                pm.seekTo(pm.currentPosition + (diff * me.beatMs).roundToLong())
+                loopSink(side)?.shiftLoop(DjMath.loopShiftMs(error, me.beatMs))
+            } else if (abs(error * me.beatMs) > 25) {
+                pm.seekTo((pm.currentPosition + error * me.beatMs).roundToLong().coerceAtLeast(0L))
             }
         } else if (!pm.isPlaying && po.isPlaying) {
             dropLoop(side)
             // Paused: align to the other deck's bar so pressing play lands on the beat.
-            val fo = frac(them.beatAt(po.currentPosition) / 4.0)
+            val fo = frac(them.beatAt(po.currentPosition) * ratio / 4.0)
             val bar = Math.floor(me.beatAt(pm.currentPosition) / 4.0)
             pm.seekTo((me.firstDownbeatMs + (bar + fo) * me.barMs).roundToLong().coerceAtLeast(0L))
         }
+        // Moving a playing deck costs a moment, so finish the job by ear: hold the beat from here on.
+        beatLock[side] = true
+        beatLock[other] = false
+        lockBend[side] = 0f
+        lockHoldUntil[side] = SystemClock.elapsedRealtime() + 350
         note = null
     }
 
@@ -343,6 +375,7 @@ object ManualDj {
     fun jog(side: Side, degrees: Float) {
         val p = player(side) ?: return
         if (p.isPlaying) {
+            beatLock[side] = false // the hand on the jog wheel always wins
             bend[side] = (degrees / 40f).coerceIn(-0.12f, 0.12f)
             bendUntil[side] = SystemClock.elapsedRealtime() + 90
         } else {
@@ -383,11 +416,7 @@ object ManualDj {
     private fun quantized(side: Side, p: ExoPlayer, target: Long): Long {
         val a = analysis(side) ?: return target
         if (!quantize || !p.isPlaying) return target
-        val phase = frac(a.beatAt(p.currentPosition))
-        val tPhase = frac(a.beatAt(target))
-        var diff = phase - tPhase
-        if (diff > 0.5) diff -= 1.0
-        if (diff < -0.5) diff += 1.0
+        val diff = DjMath.phaseError(a.beatAt(target), a.beatAt(p.currentPosition))
         return (target + diff * a.beatMs).roundToLong().coerceAtLeast(0L)
     }
 
@@ -480,20 +509,21 @@ object ManualDj {
             return
         }
         val theirKey = shiftedKey(them.keyIndex, decks[other]!!.keyShift)
-        val best = (-3..3).maxByOrNull { n ->
-            com.cadence.player.audio.Camelot.compatibility(shiftedKey(me.keyIndex, n), theirKey) * 10f - abs(n) * 0.3f
-        } ?: 0
+        val best = DjMath.bestKeyShift(me.keyIndex, theirKey)
         val d = decks[side]!!
         decks[side] = d.copy(keyShift = best, keySynced = true, keyBeforeSync = d.keyShift)
-        note = if (best == 0) "Keys already match" else "Key shifted ${if (best > 0) "+" else ""}$best"
+        val fits = com.cadence.player.audio.Camelot.compatibility(shiftedKey(me.keyIndex, best), theirKey) >= 0.85f
+        val shifted = "Key shifted ${if (best > 0) "+" else ""}$best"
+        note = when {
+            !fits && best == 0 -> "These keys don't mix well and are too far apart to match"
+            !fits -> "$shifted, the closest these two keys get"
+            best == 0 -> "Keys already match"
+            else -> shifted
+        }
     }
 
     /** Key index after shifting by [n] semitones (keeps major/minor). */
-    fun shiftedKey(keyIndex: Int, n: Int): Int {
-        val minor = keyIndex >= 12
-        val root = ((keyIndex % 12) + n % 12 + 12) % 12
-        return if (minor) root + 12 else root
-    }
+    fun shiftedKey(keyIndex: Int, n: Int): Int = DjMath.shiftedKey(keyIndex, n)
 
     fun toggleSlip(side: Side) {
         val d = decks[side]!!
@@ -620,6 +650,7 @@ object ManualDj {
     fun dragWaveform(side: Side, deltaMs: Float) {
         val p = player(side) ?: return
         if (p.isPlaying) {
+            beatLock[side] = false
             bend[side] = (deltaMs / 400f).coerceIn(-0.08f, 0.08f)
             bendUntil[side] = SystemClock.elapsedRealtime() + 90
         } else {
@@ -634,8 +665,45 @@ object ManualDj {
 
     // ------------------------------------------------------------------ engine
 
+    /**
+     * Keeps a synced deck on the beat. Corrections are small, steady tempo changes (2–4%, pitch
+     * unchanged) that start when the beats are audibly apart and stop once they line up again.
+     */
+    private fun updateBeatLock(side: Side, now: Long) {
+        val other = if (side == Side.A) Side.B else Side.A
+        val me = analysis(side)
+        val them = analysis(other)
+        val mine = decks[side]!!
+        val theirs = decks[other]!!
+        val ratio = if (me == null || them == null) null else DjMath.beatRatio(
+            me.bpm * (1.0 + mine.pitch * range / 100.0), them.bpm * (1.0 + theirs.pitch * range / 100.0),
+        )
+        if (beatLock[side] != true || me == null || them == null || ratio == null || !mine.playing || !theirs.playing ||
+            mine.rolling || theirs.rolling || now < lockHoldUntil[side]!!
+        ) {
+            lockBend[side] = 0f
+            return
+        }
+        val errorMs = DjMath.phaseError(me.beatAt(smoothPos[side]!!.toLong()), them.beatAt(smoothPos[other]!!.toLong()), ratio) * me.beatMs
+        val correcting = lockBend[side] != 0f
+        val size = if (abs(errorMs) > 60) 0.04f else 0.02f
+        lockBend[side] = when {
+            abs(errorMs) < (if (correcting) 4.0 else 14.0) -> 0f
+            errorMs > 0 -> size
+            else -> -size
+        }
+    }
+
     private fun tick() {
         val now = SystemClock.elapsedRealtime()
+        val nowNs = System.nanoTime()
+        val elapsedMs = if (lastTickNs == 0L) 16.0 else (nowNs - lastTickNs) / 1e6
+        lastTickNs = nowNs
+        for (side in Side.entries) {
+            val p = player(side) ?: continue
+            smoothPos[side] = smoothers[side]!!.update(p.currentPosition.toDouble(), p.isPlaying, p.playbackParameters.speed.toDouble(), elapsedMs)
+        }
+        for (side in Side.entries) updateBeatLock(side, now)
         for (side in Side.entries) {
             val p = player(side) ?: continue
             var d = decks[side] ?: continue
@@ -649,9 +717,16 @@ object ManualDj {
                 if (id != d.songId) d = Deck(volume = d.volume, eqHigh = d.eqHigh, eqMid = d.eqMid, eqLow = d.eqLow, filter = d.filter, slip = d.slip).withSong(id, p)
             }
 
+            // A track that can't be played says so instead of just staying silent.
+            val error = p.playerError
+            if (error !== shownError[side]) {
+                shownError[side] = error
+                if (error != null) note = "Can't play “${d.title}”: ${PlaybackNotices.reason(error.errorCode)}"
+            }
+
             // Tempo: pitch fader plus any jog bend.
             if (now > bendUntil[side]!!) bend[side] = 0f
-            val speed = (1f + d.pitch * range / 100f) * (1f + bend[side]!!)
+            val speed = (1f + d.pitch * range / 100f) * (1f + bend[side]!! + lockBend[side]!!)
             val pitch = 2.0.pow(d.keyShift / 12.0).toFloat()
             if (abs(p.playbackParameters.speed - speed) > 0.0004f || abs(p.playbackParameters.pitch - pitch) > 0.0004f) {
                 p.playbackParameters = PlaybackParameters(speed, pitch)
@@ -672,7 +747,6 @@ object ManualDj {
             ) {
                 d = d.copy(loopStartMs = sink.loopStartMs, loopEndMs = sink.loopEndMs)
             }
-            val pos = p.currentPosition
 
             // EQ, filter, echo.
             val fx = fx(side)
@@ -713,8 +787,8 @@ object ManualDj {
 
             val dur = p.duration.takeIf { it != C.TIME_UNSET } ?: d.durationMs
             decks[side] = d.copy(
-                positionMs = pos, durationMs = dur, playing = p.isPlaying,
-                ready = p.playbackState == Player.STATE_READY, speed = speed,
+                durationMs = dur, playing = p.isPlaying,
+                ready = p.playbackState == Player.STATE_READY, speed = (1f + d.pitch * range / 100f) * (1f + bend[side]!!),
                 level = if (p.isPlaying) vol else 0f,
             )
         }
@@ -739,7 +813,7 @@ object ManualDj {
         return (a.firstDownbeatMs + n * a.beatMs).roundToLong().coerceAtLeast(0L)
     }
 
-    private fun frac(v: Double): Double = v - Math.floor(v)
+    private fun frac(v: Double): Double = DjMath.frac(v)
 
     /** The first beat at or after [ms] (or [ms] itself without analysis). */
     private fun nextBeat(side: Side, ms: Long): Long {
@@ -781,8 +855,12 @@ object ManualDj {
     }
 
     private fun publish(active: Boolean) {
+        // Reuse unchanged decks so only what really changed is redrawn.
+        val old = _state.value
+        val a = decks[Side.A]!!.let { if (it == old.a) old.a else it }
+        val b = decks[Side.B]!!.let { if (it == old.b) old.b else it }
         _state.value = State(
-            active = active, a = decks[Side.A]!!, b = decks[Side.B]!!, crossfader = crossfader,
+            active = active, a = a, b = b, crossfader = crossfader,
             sharpCurve = sharp, pitchRange = range, echoBeats = echoBeats, fxDepth = fxDepth, note = note,
             quantize = quantize, smartFader = smart,
         )

@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Analyses songs in the background, one at a time, most urgent first,
@@ -38,6 +40,7 @@ object AnalysisManager {
     private val background = ArrayDeque<Long>()
     private val failed = HashSet<Long>()
     private val lock = Any()
+    internal val decodeLock = Mutex()
 
     fun init(context: Context) {
         if (::appContext.isInitialized) return
@@ -47,6 +50,8 @@ object AnalysisManager {
     }
 
     fun get(id: Long): TrackAnalysis? = _results.value[id]
+
+    internal fun hasFailed(id: Long): Boolean = synchronized(lock) { id in failed }
 
     /** Asks for these songs to be analysed soon (e.g. current and next track). */
     fun requestUrgent(vararg ids: Long) = enqueue(ids.toList(), urgent = true)
@@ -96,7 +101,10 @@ object AnalysisManager {
             _working.value = id to 0f
             val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
             val result = runCatching {
-                TrackAnalyzer.analyze(appContext, id, uri) { p -> _working.value = id to p }
+                // One song is decoded at a time, whoever asks: a long track takes tens of MB.
+                decodeLock.withLock {
+                    TrackAnalyzer.analyze(appContext, id, uri, onDecoded = { WaveDetailStore.offer(id, it) }) { p -> _working.value = id to p }
+                }
             }.getOrNull()
             _working.value = null
             if (result != null) {

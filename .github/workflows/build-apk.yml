@@ -52,13 +52,13 @@ jobs:
           echo "::notice title=MilkDrop::butterchurn $v1 | presets $v2 | files $files"
           echo "::notice title=MilkDrop API::audioLevels=$(grep -o audioLevels "$dest/butterchurn.min.js" | wc -l) updateAudio=$(grep -o updateAudio "$dest/butterchurn.min.js" | wc -l) size=$(du -sh "$dest" | cut -f1)"
 
-      - name: Build release APK
+      - name: Run tests and build release APK
         env:
           CADENCE_KEYSTORE_PASSWORD: ${{ secrets.CADENCE_KEYSTORE_PASSWORD }}
         run: |
           chmod +x gradlew
           set -o pipefail
-          ./gradlew --no-daemon assembleRelease 2>&1 | tee build.log
+          ./gradlew --no-daemon testReleaseUnitTest assembleRelease 2>&1 | tee build.log
 
       - name: Report build errors
         if: failure()
@@ -67,7 +67,23 @@ jobs:
           [ -n "$errs" ] && echo "::error title=Kotlin errors::$errs"
           wrong=$(grep -A12 "What went wrong" build.log | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
           [ -n "$wrong" ] && echo "::error title=Gradle::$wrong"
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as E
+          bad = []
+          for f in glob.glob("app/build/test-results/**/*.xml", recursive=True):
+              for c in E.parse(f).getroot().iter("testcase"):
+                  for x in c.findall("failure"):
+                      bad.append(f"{c.get('classname').split('.')[-1]}.{c.get('name')}: {(x.text or '')[:500]}")
+          if bad:
+              print("::error title=Failed tests::" + "\n".join(bad)[:6000].replace("%", "%25").replace("\n", "%0A"))
+          PY
           true
+
+      - name: Report test results
+        run: |
+          n=$(cat app/build/test-results/testReleaseUnitTest/*.xml | grep -c "<testcase")
+          prof=$(unzip -l app/build/outputs/apk/release/app-release.apk | grep -c "dexopt/baseline.prof")
+          echo "::notice title=Tests::$n tests passed, startup profile files in APK: $prof"
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk Cadence-${{ github.run_number }}.apk

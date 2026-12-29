@@ -13,6 +13,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Metadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.BitmapLoader
@@ -56,6 +57,7 @@ class PlaybackService : MediaLibraryService() {
     @Volatile private var library: Library? = null
 
     private var lastCountedId: String? = null
+    private var failuresInARow = 0
 
     private val listener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -66,7 +68,25 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) failuresInARow = 0
             if (isPlaying) countCurrentPlay() else saveQueue()
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val player = mediaSession?.player ?: return
+            val item = player.currentMediaItem ?: return
+            if (item.mediaId.toLongOrNull() == null) return // radio has its own messages
+            val title = item.mediaMetadata.title ?: "this song"
+            val why = PlaybackNotices.reason(error.errorCode)
+            failuresInARow++
+            // Move on to the next song, but don't race through a library that has gone missing.
+            if (!AutoDj.suspended && player.hasNextMediaItem() && failuresInARow <= 5) {
+                PlaybackNotices.post("Skipped “$title”: $why")
+                player.seekToNextMediaItem()
+                player.prepare()
+            } else {
+                PlaybackNotices.post("Can't play “$title”: $why")
+            }
         }
 
         override fun onMetadata(metadata: Metadata) {

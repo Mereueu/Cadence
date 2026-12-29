@@ -98,7 +98,6 @@ import com.cadence.player.modes.ModeEngine
 import com.cadence.player.ui.Tab
 import com.cadence.player.ui.components.MinimalButton
 import com.cadence.player.ui.custom.*
-import com.cadence.player.ui.dj.rememberSmoothPosition
 import com.cadence.player.ui.sheets.CadenceSheet
 import kotlinx.coroutines.launch
 
@@ -122,238 +121,6 @@ fun PlayerScreen(vm: MusicViewModel) {
             )
         }
     }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun SongPlayer(vm: MusicViewModel, song: Song) {
-    val state by vm.player.state.collectAsStateWithLifecycle()
-    val position by vm.player.position.collectAsStateWithLifecycle()
-    val favorites by vm.favorites.collectAsStateWithLifecycle()
-    val settings by vm.settings.collectAsStateWithLifecycle()
-    val sleepEndsAt by vm.sleepTimerEndsAt.collectAsStateWithLifecycle()
-    val actions = LocalActions.current
-    val context = LocalContext.current
-    var scrub by remember { mutableStateOf<Float?>(null) }
-    var showInfo by remember { mutableStateOf(false) }
-
-    val artColor = rememberArtColor(song.art, settings.tintNowPlaying)
-    val top by animateColorAsState(
-        if (artColor != null) lerp(CadenceColors.Background, artColor, 0.3f) else CadenceColors.Background,
-        tween(600),
-        label = "playerTop",
-    )
-    val isFavorite = song.id in favorites
-    val duration = state.durationMs.takeIf { it > 0 } ?: song.duration
-    val shownPosition = scrub?.let { (it * duration).toLong() } ?: position
-    val progress = if (duration > 0) shownPosition.toFloat() / duration else 0f
-    val density = LocalDensity.current
-    val skipThreshold = with(density) { 80.dp.toPx() }
-    val scope = rememberCoroutineScope()
-    val artDrag = remember { Animatable(0f) }
-
-    val dj by vm.dj.collectAsStateWithLifecycle()
-    val analyses by vm.analyses.collectAsStateWithLifecycle()
-    val analysis = analyses[song.id]
-    LaunchedEffect(song.id) { vm.requestAnalysis(song.id) }
-    val mixing = dj.phase == AutoDj.Phase.MIXING || dj.phase == AutoDj.Phase.SETTLING
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(0f to top, 0.6f to CadenceColors.Background))
-            .statusBarsPadding()
-            .padding(horizontal = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        // ---- DJ / visualizer bar ----
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            val on = dj.config.enabled
-            Text(
-                "AUTO DJ",
-                style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.6.sp),
-                color = if (on) CadenceColors.Background else Dim,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(if (on) CadenceColors.TextPrimary else Color.Transparent)
-                    .border(1.dp, if (on) CadenceColors.TextPrimary else CadenceColors.Outline, RoundedCornerShape(2.dp))
-                    .clickable {
-                        AutoDj.updateConfig { it.copy(enabled = !it.enabled) }
-                        actions.showMessage(if (on) "Auto DJ off" else "Auto DJ on · songs will be mixed")
-                    }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-            )
-            Spacer(Modifier.weight(1f))
-            LineButton(LineIcons.Dj, "DJ controls") { actions.navigate(Route.Dj) }
-            LineButton(LineIcons.Visualizer, "Visualizer") { actions.openVisualizer() }
-        }
-        BoxWithConstraints(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(top = 12.dp, bottom = 20.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            val side = minOf(maxWidth, maxHeight)
-            AnimatedContent(
-                targetState = song,
-                transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(200)) },
-                contentKey = { it.id },
-                label = "art",
-            ) { s ->
-                Box(
-                    Modifier
-                        .size(side)
-                        .graphicsLayer { translationX = artDrag.value }
-                        .pointerInput(Unit) {
-                            detectHorizontalDragGestures(
-                                onDragEnd = {
-                                    val dx = artDrag.value
-                                    when {
-                                        dx < -skipThreshold -> vm.player.next()
-                                        dx > skipThreshold -> vm.player.previous()
-                                    }
-                                    scope.launch { artDrag.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
-                                },
-                                onDragCancel = { scope.launch { artDrag.animateTo(0f) } },
-                                onHorizontalDrag = { change, delta ->
-                                    change.consume()
-                                    scope.launch { artDrag.snapTo(artDrag.value + delta * 0.7f) }
-                                },
-                            )
-                        }
-                ) {
-                    ArtImage(s.art, Modifier.fillMaxSize(), RoundedCornerShape(2.dp), iconSize = 96.dp)
-                }
-            }
-        }
-
-        Text(
-            song.title,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 2000),
-        )
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                song.artist,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Light,
-                color = CadenceColors.TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .clickable { actions.navigate(Route.ArtistDetail(song.artist)) },
-            )
-            Text(" — ", style = MaterialTheme.typography.bodyMedium, color = CadenceColors.TextTertiary)
-            Text(
-                song.album,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Light,
-                color = CadenceColors.TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .clickable { if (song.albumId > 0) actions.navigate(Route.AlbumDetail(song.albumId)) },
-            )
-        }
-
-        val infoLine = when {
-            mixing -> dj.plan?.let { p -> vm.songById(p.toId)?.let { "MIXING INTO ${it.title.uppercase()}" } }
-            analysis != null -> "${"%.1f".format(analysis.bpm).removeSuffix(".0")} BPM · ${analysis.camelot} · ${analysis.keyName}"
-            else -> null
-        }
-        if (infoLine != null) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                infoLine,
-                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
-                color = if (mixing) CadenceColors.TextPrimary else Dim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (mixing) {
-                Spacer(Modifier.height(6.dp))
-                Box(Modifier.width(120.dp).height(1.dp).background(Color(0xFF333333))) {
-                    Box(Modifier.fillMaxWidth(dj.progress.coerceIn(0f, 1f)).height(1.dp).background(CadenceColors.TextPrimary))
-                }
-            }
-        }
-
-        Spacer(Modifier.height(20.dp))
-
-        // ---- Action row ----
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            LineButton(
-                if (isFavorite) LineIcons.HeartFilled else LineIcons.Heart,
-                if (isFavorite) "Remove from favorites" else "Add to favorites",
-                active = isFavorite,
-            ) {
-                vm.toggleFavorite(song.id)
-                actions.showMessage(if (isFavorite) "Removed from favorites" else "Added to favorites")
-            }
-            LineButton(LineIcons.Info, "Song info") { showInfo = true }
-            LineButton(LineIcons.PlaylistAdd, "Add to playlist") { actions.addToPlaylist(listOf(song)) }
-            LineButton(LineIcons.MoreHorizontal, "More options") { actions.openSongMenu(song, null) }
-            Spacer(Modifier.weight(1f))
-            LineButton(LineIcons.Sleep, "Sleep timer", active = sleepEndsAt != null, onClick = actions.openSleepTimer)
-            LineButton(
-                if (state.repeatMode == Player.REPEAT_MODE_ONE) LineIcons.RepeatOne else LineIcons.Repeat,
-                "Repeat",
-                active = state.repeatMode != Player.REPEAT_MODE_OFF,
-            ) {
-                vm.player.cycleRepeat()
-                actions.showMessage(
-                    when (state.repeatMode) {
-                        Player.REPEAT_MODE_OFF -> "Repeat queue"
-                        Player.REPEAT_MODE_ALL -> "Repeat this song"
-                        else -> "Repeat off"
-                    }
-                )
-            }
-            LineButton(LineIcons.Shuffle, "Shuffle", active = state.shuffle) {
-                vm.player.toggleShuffle()
-                actions.showMessage(if (state.shuffle) "Shuffle off" else "Shuffle on")
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        // ---- Seek ----
-        SeekBar(
-            progress = progress,
-            onScrub = { scrub = it },
-            onSeek = { f -> vm.player.seekTo((f * duration).toLong()) },
-        )
-        Row(Modifier.fillMaxWidth()) {
-            Text(formatDuration(shownPosition), style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.6.sp), fontWeight = FontWeight.Light, color = Dim, modifier = Modifier.weight(1f))
-            Text(formatDuration(duration), style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.6.sp), fontWeight = FontWeight.Light, color = Dim)
-        }
-
-        Spacer(Modifier.height(14.dp))
-
-        // ---- Transport ----
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(bottom = 24.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            LineButton(LineIcons.Volume, "Volume") { showVolume(context) }
-            LineButton(LineIcons.Previous, "Previous", size = 60.dp, iconSize = 30.dp, tint = CadenceColors.TextPrimary) { vm.player.previous() }
-            PlayCircle(playing = state.isPlaying, buffering = state.isBuffering) { vm.player.togglePlayPause() }
-            LineButton(LineIcons.Next, "Next", size = 60.dp, iconSize = 30.dp, tint = CadenceColors.TextPrimary) { vm.player.next() }
-            LineButton(LineIcons.Equalizer, "Equalizer") { actions.navigate(Route.Equalizer) }
-        }
-    }
-
-    if (showInfo) SongInfoDialog(song, onDismiss = { showInfo = false })
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -522,21 +289,18 @@ private fun ModularSongPlayer(vm: MusicViewModel, song: Song) {
     val ui by UiStore.config.collectAsStateWithLifecycle()
     val editing by UiStore.editingPlayer.collectAsStateWithLifecycle()
     val state by vm.player.state.collectAsStateWithLifecycle()
-    val position by vm.player.position.collectAsStateWithLifecycle()
     val favorites by vm.favorites.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val sleepEndsAt by vm.sleepTimerEndsAt.collectAsStateWithLifecycle()
-    val dj by vm.dj.collectAsStateWithLifecycle()
+    val dj by vm.djForScreens.collectAsStateWithLifecycle()
     val analyses by vm.analyses.collectAsStateWithLifecycle()
     val mode by ModeEngine.mode.collectAsStateWithLifecycle()
     val actions = LocalActions.current
     val context = LocalContext.current
     val analysis = analyses[song.id]
     LaunchedEffect(song.id) { vm.requestAnalysis(song.id) }
-    var scrub by remember { mutableStateOf<Float?>(null) }
     var showInfo by remember { mutableStateOf(false) }
     var configuring by remember { mutableStateOf<BlockType?>(null) }
-    val smoothPos by rememberSmoothPosition(position, state.isPlaying)
 
     val artColor = rememberArtColor(song.art, settings.tintNowPlaying)
     val top by animateColorAsState(
@@ -546,8 +310,6 @@ private fun ModularSongPlayer(vm: MusicViewModel, song: Song) {
     )
     val isFavorite = song.id in favorites
     val duration = state.durationMs.takeIf { it > 0 } ?: song.duration
-    val shownPosition = scrub?.let { (it * duration).toLong() } ?: position
-    val progress = if (duration > 0) shownPosition.toFloat() / duration else 0f
     val mixing = dj.phase == AutoDj.Phase.MIXING || dj.phase == AutoDj.Phase.SETTLING
     val curPos = state.queue.indexOfFirst { it.index == state.currentIndex }
     val nextSong = state.queue.getOrNull(curPos + 1)?.let { vm.songById(it.songId) }
@@ -720,7 +482,7 @@ private fun ModularSongPlayer(vm: MusicViewModel, song: Song) {
                                 contentKey = { it.id },
                                 label = "art",
                             ) { s ->
-                                AnimatedArtwork(s, block.artStyle, state.isPlaying, analysis, smoothPos, Modifier.size(side))
+                                AnimatedArtwork(s, block.artStyle, state.isPlaying, analysis, { vm.player.currentPositionMs }, Modifier.size(side))
                             }
                         }
                         BlockType.TITLE -> TitleBlock(
@@ -763,18 +525,7 @@ private fun ModularSongPlayer(vm: MusicViewModel, song: Song) {
                                 LineButton(iconFor(b), b.label, active = isActive(b), size = (44 * scale).dp, iconSize = (21 * scale).dp) { press(b) }
                             }
                         }
-                        BlockType.SEEK -> Column(m.fillMaxWidth().padding(top = 8.dp)) {
-                            SeekBar(
-                                progress = progress,
-                                onScrub = { scrub = it },
-                                onSeek = { f -> vm.player.seekTo((f * duration).toLong()) },
-                            )
-                            Row(Modifier.fillMaxWidth()) {
-                                val st = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.6.sp, fontSize = (12 * scale).sp)
-                                Text(formatDuration(shownPosition), style = st, fontWeight = FontWeight.Light, color = Dim, modifier = Modifier.weight(1f))
-                                Text(formatDuration(duration), style = st, fontWeight = FontWeight.Light, color = Dim)
-                            }
-                        }
+                        BlockType.SEEK -> SeekBlock(vm, duration, scale, m)
                         BlockType.TRANSPORT -> Row(
                             m.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp),
                             horizontalArrangement = if (block.buttons.size <= 3) Arrangement.SpaceEvenly else Arrangement.SpaceBetween,
@@ -820,6 +571,26 @@ private fun ModularSongPlayer(vm: MusicViewModel, song: Song) {
 }
 
 /** Presets and the Done button shown while editing the layout. */
+/** Seek bar and times. It follows the position by itself, so the rest of the player stays still. */
+@Composable
+private fun SeekBlock(vm: MusicViewModel, duration: Long, scale: Float, modifier: Modifier) {
+    val position by vm.player.position.collectAsStateWithLifecycle()
+    var scrub by remember { mutableStateOf<Float?>(null) }
+    val shown = scrub?.let { (it * duration).toLong() } ?: position
+    Column(modifier.fillMaxWidth().padding(top = 8.dp)) {
+        SeekBar(
+            progress = if (duration > 0) shown.toFloat() / duration else 0f,
+            onScrub = { scrub = it },
+            onSeek = { f -> vm.player.seekTo((f * duration).toLong()) },
+        )
+        Row(Modifier.fillMaxWidth()) {
+            val st = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.6.sp, fontSize = (12 * scale).sp)
+            Text(formatDuration(shown), style = st, fontWeight = FontWeight.Light, color = Dim, modifier = Modifier.weight(1f))
+            Text(formatDuration(duration), style = st, fontWeight = FontWeight.Light, color = Dim)
+        }
+    }
+}
+
 @Composable
 private fun EditHeader(ui: UiConfig) {
     Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {

@@ -8,3 +8,7 @@
 -dontwarn sun.misc.**
 -dontwarn java.lang.reflect.AnnotatedType
 -ignorewarnings
+
+# The code is public, so keep names and line numbers: crash details stay readable.
+-dontobfuscate
+-keepattributes SourceFile,LineNumberTable

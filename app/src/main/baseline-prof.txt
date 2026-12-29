@@ -1,0 +1,4 @@
+# Startup profile: Cadence's own code is compiled ahead of time instead of while it is first used,
+# so the app opens and the first scrolls run smoothly. (Compose and the libraries bring their own.)
+HSPLcom/cadence/player/**->**(**)**
+Lcom/cadence/player/**;

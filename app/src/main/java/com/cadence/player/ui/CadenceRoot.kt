@@ -312,6 +312,12 @@ private fun MainScaffold(vm: MusicViewModel, openPlayerRequest: MutableStateFlow
             openDecks = { showDecks = true },
         )
     }
+    LaunchedEffect(actions) {
+        if (com.cadence.player.CrashLog.takeNew()) {
+            actions.showMessage("Cadence closed unexpectedly last time. You can share the details from Settings.")
+        }
+        com.cadence.player.playback.PlaybackNotices.messages.collect { actions.showMessage(it) }
+    }
 
     BackHandler(enabled = navigator.canGoBack && !showVisualizer && !showDecks) { navigator.back() }
 

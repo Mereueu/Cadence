@@ -34,8 +34,15 @@ object TrackAnalyzer {
 
     class Decoded(val samples: FloatArray, val sampleRate: Int, val durationMs: Long)
 
-    fun analyze(context: Context, songId: Long, uri: Uri, onProgress: (Float) -> Unit = {}): TrackAnalysis? {
+    fun analyze(
+        context: Context,
+        songId: Long,
+        uri: Uri,
+        onDecoded: (Decoded) -> Unit = {},
+        onProgress: (Float) -> Unit = {},
+    ): TrackAnalysis? {
         val decoded = decode(context, uri) { onProgress(it * 0.6f) } ?: return null
+        onDecoded(decoded)
         if (decoded.samples.size < decoded.sampleRate * 10) return null
         onProgress(0.65f)
         return compute(songId, decoded, onProgress)

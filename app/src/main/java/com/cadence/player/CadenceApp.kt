@@ -12,9 +12,11 @@ class CadenceApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLog.install(this)
         AppStore.init(this)
         AudioEffects.init(this)
         com.cadence.player.audio.AnalysisManager.init(this)
+        com.cadence.player.audio.WaveDetailStore.init(this)
         val firstUiLaunch = !getSharedPreferences("ui_config", MODE_PRIVATE).contains("config")
         com.cadence.player.ui.custom.UiStore.init(this)
         if (firstUiLaunch) {

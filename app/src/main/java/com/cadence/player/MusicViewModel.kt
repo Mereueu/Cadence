@@ -259,6 +259,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     // ---- DJ & analysis ----
 
     val dj: StateFlow<AutoDj.State> = AutoDj.state
+
+    /** Auto DJ for screens: without the running position, and with progress in steps the eye can see. */
+    val djForScreens: StateFlow<AutoDj.State> = AutoDj.state
+        .map { it.copy(deckBPositionMs = 0L, progress = Math.round(it.progress * 200) / 200f) }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AutoDj.state.value)
     val analyses: StateFlow<Map<Long, TrackAnalysis>> = AnalysisManager.results
     val analysisWorking: StateFlow<Pair<Long, Float>?> = AnalysisManager.working
     val analysisPending: StateFlow<Int> = AnalysisManager.pending

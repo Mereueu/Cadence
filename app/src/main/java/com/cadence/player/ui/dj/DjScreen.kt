@@ -32,20 +32,19 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +56,8 @@ import com.cadence.player.MusicViewModel
 import com.cadence.player.QueueOrder
 import com.cadence.player.audio.Camelot
 import com.cadence.player.audio.TrackAnalysis
+import com.cadence.player.audio.WaveData
+import com.cadence.player.audio.WaveDetailStore
 import com.cadence.player.data.Song
 import com.cadence.player.playback.AutoDj
 import com.cadence.player.ui.LocalActions
@@ -69,40 +70,15 @@ import kotlin.math.max
 
 private val Dim = Color(0xFF8C8C8C)
 private val Hair = Color(0xFF2A2A2A)
-
-/** Interpolates a playback position between the player's periodic updates for smooth scrolling. */
-@Composable
-fun rememberSmoothPosition(target: Long, playing: Boolean, speed: Float = 1f): State<Long> {
-    val state = remember { mutableLongStateOf(target) }
-    val base = remember { mutableLongStateOf(target) }
-    val baseTime = remember { mutableLongStateOf(System.nanoTime()) }
-    LaunchedEffect(target) {
-        base.longValue = target
-        baseTime.longValue = System.nanoTime()
-        state.longValue = target
-    }
-    val currentPlaying by rememberUpdatedState(playing)
-    val currentSpeed by rememberUpdatedState(speed)
-    LaunchedEffect(Unit) {
-        while (true) {
-            withFrameNanos { now ->
-                state.longValue = if (currentPlaying) {
-                    base.longValue + ((now - baseTime.longValue) / 1_000_000L * currentSpeed).toLong()
-                } else {
-                    base.longValue
-                }
-            }
-        }
-    }
-    return state
-}
+private val WaveBackground = Color(0xFF0B0B0B)
+private val AutoDjWave = WaveColors(Color(0xFFEBEBEB), Color(0xFF858585), Color(0xFF484848), WaveBackground)
 
 @Composable
 fun DjScreen(vm: MusicViewModel, onBack: () -> Unit) {
     val actions = LocalActions.current
-    val dj by vm.dj.collectAsStateWithLifecycle()
+    val dj by vm.djForScreens.collectAsStateWithLifecycle()
     val player by vm.player.state.collectAsStateWithLifecycle()
-    val position by vm.player.position.collectAsStateWithLifecycle()
+    val waves by WaveDetailStore.waves.collectAsStateWithLifecycle()
     val analyses by vm.analyses.collectAsStateWithLifecycle()
     val working by vm.analysisWorking.collectAsStateWithLifecycle()
     val pending by vm.analysisPending.collectAsStateWithLifecycle()
@@ -117,7 +93,10 @@ fun DjScreen(vm: MusicViewModel, onBack: () -> Unit) {
     val b = nextSong?.let { analyses[it.id] }
 
     LaunchedEffect(current?.id, nextSong?.id) {
-        listOfNotNull(current?.id, nextSong?.id).forEach { vm.requestAnalysis(it) }
+        listOfNotNull(current?.id, nextSong?.id).forEach {
+            vm.requestAnalysis(it)
+            WaveDetailStore.request(it)
+        }
     }
     LaunchedEffect(dj.note) {
         dj.note?.let {
@@ -126,13 +105,14 @@ fun DjScreen(vm: MusicViewModel, onBack: () -> Unit) {
         }
     }
 
-    val smoothA by rememberSmoothPosition(position, player.isPlaying)
+    val pausedAt = if (player.isPlaying) 0L else vm.player.position.collectAsStateWithLifecycle().value
+    val clockA = rememberPlayheadClock(player.isPlaying, player.speed, pausedAt) { vm.player.currentPositionMs }
     val mixing = dj.phase == AutoDj.Phase.MIXING || dj.phase == AutoDj.Phase.SETTLING || dj.phase == AutoDj.Phase.HANDOFF
-    val smoothB by rememberSmoothPosition(
-        if (mixing) dj.deckBPositionMs else (dj.plan?.inStartMs ?: b?.firstDownbeatMs ?: 0L),
-        mixing && player.isPlaying,
-        dj.deckBSpeed,
-    )
+    val clockB = rememberPlayheadClock(
+        playing = mixing && player.isPlaying,
+        speed = dj.deckBSpeed,
+        pausedAt = if (mixing) vm.dj.value.deckBPositionMs else dj.plan?.inStartMs ?: b?.firstDownbeatMs ?: 0L,
+    ) { vm.dj.value.deckBPositionMs }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(
@@ -164,9 +144,9 @@ fun DjScreen(vm: MusicViewModel, onBack: () -> Unit) {
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 primary = true,
             )
-            DeckCard("NOW", current, a, smoothA, dj, isDeckA = true, working = working)
+            DeckCard("NOW", current, a, current?.let { waves[it.id] }, clockA, dj, isDeckA = true, working = working)
             MixInfo(dj, a, b)
-            DeckCard("NEXT", nextSong, b, smoothB, dj, isDeckA = false, working = working)
+            DeckCard("NEXT", nextSong, b, nextSong?.let { waves[it.id] }, clockB, dj, isDeckA = false, working = working)
 
             // ---- Crossfader ----
             Text("CROSSFADER", style = MaterialTheme.typography.labelSmall, color = Dim, modifier = Modifier.padding(start = 20.dp, top = 18.dp))
@@ -283,7 +263,8 @@ private fun DeckCard(
     label: String,
     song: Song?,
     analysis: TrackAnalysis?,
-    positionMs: Long,
+    detail: WaveData?,
+    clock: PlayheadClock,
     dj: AutoDj.State,
     isDeckA: Boolean,
     working: Pair<Long, Float>?,
@@ -314,15 +295,19 @@ private fun DeckCard(
         Spacer(Modifier.height(10.dp))
         Waveform(
             analysis = analysis,
-            positionMs = positionMs,
+            wave = remember(analysis, detail) { detail ?: analysis?.let { WaveData.coarse(it) } },
+            clock = clock,
             transitionStart = if (isDeckA) dj.plan?.outStartMs else dj.plan?.inStartMs,
             transitionLength = dj.plan?.let { if (isDeckA) it.lengthMs else (it.lengthMs * it.speed).toLong() },
             modifier = Modifier.fillMaxWidth().height(72.dp),
         )
         if (analysis != null) {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                val section by remember(analysis, clock) {
+                    derivedStateOf { analysis.sectionAt(clock.ms.toLong())?.type?.label?.uppercase() ?: "" }
+                }
                 Text(
-                    analysis.sectionAt(positionMs)?.type?.label?.uppercase() ?: "",
+                    section,
                     style = MaterialTheme.typography.labelSmall,
                     color = Dim,
                     modifier = Modifier.weight(1f),
@@ -381,13 +366,16 @@ private fun MixInfo(dj: AutoDj.State, a: TrackAnalysis?, b: TrackAnalysis?) {
 @Composable
 fun Waveform(
     analysis: TrackAnalysis?,
-    positionMs: Long,
+    wave: WaveData?,
+    clock: PlayheadClock,
     transitionStart: Long?,
     transitionLength: Long?,
     modifier: Modifier = Modifier,
     windowMs: Long = 12_000,
 ) {
-    Canvas(modifier.background(Color(0xFF0B0B0B))) {
+    val renderer = remember { WaveRenderer() }
+    Canvas(modifier.graphicsLayer { clip = true }.background(WaveBackground)) {
+        val positionMs = clock.ms
         val w = size.width
         val h = size.height
         val mid = h / 2f
@@ -409,6 +397,8 @@ fun Waveform(
             val x0 = xOf(analysis.outroStartMs.toDouble()).coerceAtLeast(0f)
             if (x0 < w) drawRect(Color.White.copy(alpha = 0.05f), Offset(x0, 0f), Size(w - x0, h))
         }
+        // The waveform itself.
+        if (wave != null) renderer.draw(this, wave, positionMs, windowMs.toDouble(), AutoDjWave)
         // Transition window.
         if (transitionStart != null && transitionLength != null) {
             val x0 = xOf(transitionStart.toDouble())
@@ -421,31 +411,6 @@ fun Waveform(
                     style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))),
                 )
             }
-        }
-        // Waveform bins.
-        val bins = analysis.wavePeak.size
-        val msPerBin = dur.toDouble() / bins
-        val firstBin = max(0, (startMs / msPerBin).toInt())
-        val lastBin = ((startMs + windowMs) / msPerBin).toInt().coerceAtMost(bins - 1)
-        val barW = max(1f, (msPerBin / windowMs * w).toFloat() * 0.7f)
-        for (i in firstBin..lastBin) {
-            val x = xOf(i * msPerBin)
-            val peak = (analysis.wavePeak[i].toInt() and 0xFF) / 255f
-            val lo = (analysis.waveLow[i].toInt() and 0xFF) / 255f
-            val md = (analysis.waveMid[i].toInt() and 0xFF) / 255f
-            val hi = (analysis.waveHigh[i].toInt() and 0xFF) / 255f
-            val played = i * msPerBin < positionMs
-            val alpha = if (played) 0.45f else 1f
-            val total = (lo + md + hi).coerceAtLeast(0.001f)
-            val amp = peak * (h / 2f - 2f)
-            val loH = amp * lo / total
-            val mdH = amp * md / total
-            val hiH = amp * hi / total
-            drawRect(Color.White.copy(alpha = 0.92f * alpha), Offset(x, mid - loH), Size(barW, loH * 2))
-            drawRect(Color.White.copy(alpha = 0.5f * alpha), Offset(x, mid - loH - mdH), Size(barW, mdH))
-            drawRect(Color.White.copy(alpha = 0.5f * alpha), Offset(x, mid + loH), Size(barW, mdH))
-            drawRect(Color.White.copy(alpha = 0.25f * alpha), Offset(x, mid - loH - mdH - hiH), Size(barW, hiH))
-            drawRect(Color.White.copy(alpha = 0.25f * alpha), Offset(x, mid + loH + mdH), Size(barW, hiH))
         }
         // Beat grid: beats short, bars taller, 8-bar phrases full height.
         val beat = analysis.beatMs

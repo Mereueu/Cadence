@@ -1,11 +1,5 @@
 package com.cadence.player.ui.custom
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,6 +29,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -56,6 +52,7 @@ import com.cadence.player.audio.TrackAnalysis
 import com.cadence.player.data.Song
 import com.cadence.player.modes.ListeningMode
 import com.cadence.player.ui.components.ArtImage
+import com.cadence.player.ui.dj.rememberPlayheadClock
 import com.cadence.player.ui.theme.CadenceColors
 
 /**
@@ -70,14 +67,9 @@ fun AnimatedArtwork(
     style: ArtStyle,
     playing: Boolean,
     analysis: TrackAnalysis?,
-    positionMs: Long,
+    position: () -> Long,
     modifier: Modifier = Modifier,
 ) {
-    val infinite = rememberInfiniteTransition(label = "art")
-    val drift by infinite.animateFloat(0f, 1f, infiniteRepeatable(tween(24_000, easing = LinearEasing), RepeatMode.Reverse), label = "drift")
-    val spin by infinite.animateFloat(0f, 360f, infiniteRepeatable(tween(1800 * 1, easing = LinearEasing)), label = "spin")
-    val slow by infinite.animateFloat(0f, 1f, infiniteRepeatable(tween(1600), RepeatMode.Reverse), label = "slow")
-
     val uiStyle = com.cadence.player.ui.theme.LocalUiStyle.current
     val shape = com.cadence.player.ui.theme.artShape()
     val accent = MaterialTheme.colorScheme.primary
@@ -89,19 +81,21 @@ fun AnimatedArtwork(
     when (style) {
         ArtStyle.STATIC -> ArtImage(song.art, framed, shape, iconSize = 96.dp)
         ArtStyle.BREATHE -> {
-            val pulse = if (!playing) {
-                0f
-            } else if (analysis != null) {
-                val beat = analysis.beatAt(positionMs)
-                val frac = (beat - Math.floor(beat)).toFloat()
-                (1f - frac).let { it * it * it }
-            } else {
-                slow * 0.4f
+            val time by rememberPlayingTime(playing)
+            val clock = rememberPlayheadClock(playing && analysis != null, 1f, 0L, position)
+            fun pulse(): Float = when {
+                !playing -> 0f
+                analysis != null -> {
+                    val beat = (clock.ms - analysis.firstDownbeatMs) / analysis.beatMs
+                    val rest = 1f - (beat - Math.floor(beat)).toFloat()
+                    rest * rest * rest
+                }
+                else -> 0.2f - 0.2f * kotlin.math.cos(time / 1.6 * Math.PI).toFloat()
             }
             ArtImage(
                 song.art,
                 framed.graphicsLayer {
-                    val s = 1f + pulse * 0.025f
+                    val s = 1f + pulse() * 0.025f
                     scaleX = s
                     scaleY = s
                 },
@@ -110,11 +104,13 @@ fun AnimatedArtwork(
             )
         }
         ArtStyle.DRIFT -> Box(framed.clip(shape)) {
+            val time by rememberPlayingTime(playing)
             ArtImage(
                 song.art,
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer {
+                        val drift = 0.5f - 0.5f * kotlin.math.cos(time / 24.0 * Math.PI).toFloat()
                         val s = 1.12f + drift * 0.08f
                         scaleX = s
                         scaleY = s
@@ -126,10 +122,11 @@ fun AnimatedArtwork(
             )
         }
         ArtStyle.VINYL -> Box(modifier, contentAlignment = Alignment.Center) {
+            val time by rememberPlayingTime(playing)
             Box(
                 Modifier
                     .fillMaxSize()
-                    .graphicsLayer { rotationZ = if (playing) spin else 0f }
+                    .graphicsLayer { rotationZ = (time % 1.8 / 1.8 * 360.0).toFloat() }
                     .clip(CircleShape)
                     .background(Color(0xFF0D0D0D)),
                 contentAlignment = Alignment.Center,
@@ -148,6 +145,22 @@ fun AnimatedArtwork(
             }
         }
     }
+}
+
+/** Seconds of playing time, for artwork motion. Stands still (and costs nothing) while paused. */
+@Composable
+private fun rememberPlayingTime(playing: Boolean): State<Double> {
+    val seconds = remember { mutableDoubleStateOf(0.0) }
+    if (playing) {
+        LaunchedEffect(seconds) {
+            var last = 0L
+            while (true) withFrameNanos { now ->
+                if (last != 0L) seconds.doubleValue += (now - last) / 1e9
+                last = now
+            }
+        }
+    }
+    return seconds
 }
 
 /** Small live spectrum (microphone-free, from the playing audio). */

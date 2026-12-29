@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
@@ -66,6 +67,7 @@ fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit) {
     val eq by vm.eq.collectAsStateWithLifecycle()
     val sleepEndsAt by vm.sleepTimerEndsAt.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var hasCrash by remember { mutableStateOf(com.cadence.player.CrashLog.read() != null) }
     var confirmClear by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
     val uiTheme = com.cadence.player.ui.custom.UiStore.config.collectAsStateWithLifecycle().value.theme
@@ -174,6 +176,34 @@ fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit) {
                     subtitle = "Resets Recently played and Most played",
                     onClick = { confirmClear = true },
                 )
+                if (hasCrash) {
+                    ClickRow(
+                        icon = Icons.Rounded.BugReport,
+                        title = "Share crash details",
+                        subtitle = "What went wrong when Cadence closed by itself. No music or personal data.",
+                        onClick = {
+                            val text = com.cadence.player.CrashLog.read()
+                            if (text != null) {
+                                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(android.content.Intent.EXTRA_SUBJECT, "Cadence crash details")
+                                    putExtra(android.content.Intent.EXTRA_TEXT, text)
+                                }
+                                context.startActivity(android.content.Intent.createChooser(send, "Share crash details"))
+                            }
+                        },
+                    )
+                    ClickRow(
+                        icon = Icons.Rounded.DeleteSweep,
+                        title = "Delete crash details",
+                        subtitle = "Removes them from this phone",
+                        onClick = {
+                            com.cadence.player.CrashLog.clear()
+                            hasCrash = false
+                            actions.showMessage("Crash details deleted")
+                        },
+                    )
+                }
             }
 
             SettingsSection("About")
