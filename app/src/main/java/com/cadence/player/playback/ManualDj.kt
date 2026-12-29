@@ -53,8 +53,6 @@ object ManualDj {
 
     /** Inaudible, but not zero: some phones mute every player when one is at exactly 0. */
     private const val SILENT = 0.0005f
-    /** Typical time for the player to start again at a new place. */
-    private const val HANDOVER_MS = 140
 
     const val CUE_COUNT = 8
     private val NO_CUES: List<Long?> = List(CUE_COUNT) { null }
@@ -185,6 +183,8 @@ object ManualDj {
     }
 
     private var engine: ScratchEngine? = null
+    /** How far ahead of the record to start the player so both meet; learned from each scratch. */
+    private var leadMs = 60.0
     private val pcm = mutableMapOf<Side, PcmCache>()
     private val scratches = mutableMapOf<Side, Scratch?>(Side.A to null, Side.B to null)
     private fun voice(side: Side): ScratchVoice? = engine?.let { if (side == Side.A) it.voiceA else it.voiceB }
@@ -289,7 +289,7 @@ object ManualDj {
                 dropLoop(side)
                 if (s.playAfter) {
                     // Getting the player going at the new place takes a moment; the record plays on meanwhile.
-                    s.target = (at + HANDOVER_MS * speed).toLong().coerceIn(0L, (decks[side]!!.durationMs - 100).coerceAtLeast(0L))
+                    s.target = (at + leadMs * speed).toLong().coerceIn(0L, (decks[side]!!.durationMs - 100).coerceAtLeast(0L))
                     p.seekTo(s.target)
                     if (!p.playWhenReady) p.play()
                     s.phase = Phase.HANDOVER
@@ -306,6 +306,7 @@ object ManualDj {
                 if (running || now - s.since > 1500) {
                     // Line the record up with what is coming out of the player, then fade across.
                     val player = p.currentPosition + (engine?.latencyMs ?: 40.0) * speed
+                    if (running) leadMs = (leadMs - (player - v.positionAt(System.nanoTime()) * 1000) / speed * 0.8).coerceIn(-150.0, 400.0)
                     Log.i("CadenceDj", "scratch over: player ready after ${now - s.since} ms, moved ${"%.0f".format(player - v.positionAt(System.nanoTime()) * 1000)} ms to line up, output delay ${"%.0f".format(engine?.latencyMs ?: 0.0)} ms")
                     if (running) v.align(player / 1000.0)
                     endScratch(side)

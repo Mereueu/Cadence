@@ -79,6 +79,23 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cadence.player.R
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.withStyle
 import com.cadence.player.MusicViewModel
 import com.cadence.player.audio.Camelot
 import com.cadence.player.audio.SectionType
@@ -98,21 +115,29 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-// ------------------------------------------------------------------ Neon Club palette
+// ------------------------------------------------------------------ palette
 
-private val Bg = Color(0xFF05050A)
-private val PanelBg = Color(0xFF08080F)
-private val PanelBorder = Color(0xFF22223A)
-private val PadBg = Color(0xFF07070C)
-private val PadBorder = Color(0xFF2A2A44)
-private val Ink = Color(0xFFE6E6FF)
-private val Dim = Color(0xFF8484A8)
-private val Off = Color(0xFF1C1C2C)
-private val Cyan = Color(0xFF22E5FF)
-private val Magenta = Color(0xFFFF3DCB)
-private val Lime = Color(0xFFB6FF3D)
-private val Gold = Color(0xFFFFD23D)
-private val Red = Color(0xFFFF4D6D)
+private val Bg = Color(0xFF131415)
+private val WaveBg = Color(0xFF08090A)
+private val PanelBg = Color(0xFF202325)
+private val PadBorder = Color(0xFF44494D)
+private val PadBg = Color(0xFF2A2D30)
+private val Key = Color(0xFF2A2D30)
+private val KeyEdge = Color(0xFF44494D)
+private val RowBg = Color(0xFF1D2022)
+private val Cap = Color(0xFF9BA2A6)
+private val Ink = Color(0xFFF1F3F4)
+private val Soft = Color(0xFFC4CACD)
+private val Dim = Color(0xFFA0A7AB)
+private val Off = Color(0xFF2A2E31)
+/** Deck A and deck B. */
+private val Blue = Color(0xFF23A9FF)
+private val Green = Color(0xFF8CEB1F)
+private val Lime = Green
+private val Gold = Color(0xFFF0B95A)
+private val Amber = Color(0xFFD9A441)
+private val Red = Color(0xFFFF5A5F)
+private val Sans = FontFamily(Font(R.font.barlow_medium, FontWeight.Medium), Font(R.font.barlow_semibold, FontWeight.SemiBold), Font(R.font.barlow_bold, FontWeight.Bold))
 
 /** Eight hot-cue colours (A–H). */
 private val CueColors = listOf(
@@ -121,24 +146,18 @@ private val CueColors = listOf(
 )
 private val CueNames = listOf("A", "B", "C", "D", "E", "F", "G", "H")
 
-/** rekordbox-style "3-band" waveform colours: blue lows, orange mids, white highs. */
-private val Band3Low = Color(0xFF2F6BFF)
-private val Band3Mid = Color(0xFFFF9A1F)
-private val Band3High = Color(0xFFF4F4FF)
+/** Tall, narrow figures for times and deck letters. */
+private val Mono = FontFamily(Font(R.font.barlow_condensed_bold, FontWeight.Bold))
 
-private val Mono = FontFamily.Monospace
+private fun accent(side: Side) = if (side == Side.A) Blue else Green
 
-private fun accent(side: Side) = if (side == Side.A) Cyan else Magenta
+/** Colours of the moving waveforms. The shape is always bass inside, treble outside. */
+private enum class WaveMode(val label: String, val colors: WaveColors) {
+    COLOUR("colour", WaveColors(Color(0xFFE5325F), Color(0xFFF0A02A), Color(0xFF8FD13A), WaveBg)),
+    BAND3("blue", WaveColors(Color(0xFF2F6BFF), Color(0xFFFF9A1F), Color(0xFFF4F4FF), WaveBg)),
+    CLEAN("white", WaveColors(Color(0xFFEBEBF2), Color(0xFF85858E), Color(0xFF45454F), WaveBg)),
+}
 
-/**
- * How the scrolling waveforms are drawn: CLEAN is the Auto DJ look (white bands stacked lows in
- * the middle, mids and highs outside); 3BAND is the same shape in rekordbox colours.
- */
-private enum class WaveMode(val label: String) { CLEAN("CLEAN"), BAND3("3BAND") }
-
-/** The Auto DJ look: white bass, softer mids and highs. */
-private val CleanWave = WaveColors(Color(0xFFEBEBF2), Color(0xFF85858E), Color(0xFF45454F), Bg)
-private val Band3Wave = WaveColors(Band3Low, Band3Mid, Band3High, Bg)
 
 /** Phrase colours for the overview strip (intro, groove, build, drop, breakdown, outro). */
 private fun phraseColor(t: SectionType): Color = when (t) {
@@ -180,281 +199,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-/**
- * Full-screen, landscape two-deck DJ setup in the Neon Club style, laid out like a rekordbox
- * performance screen: deck info with key colours and phrase countdown, an enlarged waveform area
- * with both decks' beat grids stacked around a phase meter, 8 performance pads per deck
- * (hot cue, beat loop, beat jump, roll, key shift), a mixer with 3-band EQ, filter and stems,
- * Beat FX and a smart crossfader.
- */
-@Composable
-fun DjDeckScreen(vm: MusicViewModel, onClose: () -> Unit) {
-    val context = LocalContext.current
-    val view = LocalView.current
-    val st by ManualDj.state.collectAsStateWithLifecycle()
-    val analyses by vm.analyses.collectAsStateWithLifecycle()
-    val waves by WaveDetailStore.waves.collectAsStateWithLifecycle()
-    // The two playheads. Only what moves with them reads them, while drawing.
-    val clockA = remember { PlayheadClock() }
-    val clockB = remember { PlayheadClock() }
-    LaunchedEffect(Unit) {
-        while (true) withFrameNanos { now ->
-            val s = ManualDj.state.value
-            if (s.a.scratching) clockA.follow(now, ManualDj.positionMs(Side.A))
-            else clockA.frame(now, ManualDj.positionMs(Side.A), s.a.playing, s.a.speed)
-            if (s.b.scratching) clockB.follow(now, ManualDj.positionMs(Side.B))
-            else clockB.frame(now, ManualDj.positionMs(Side.B), s.b.playing, s.b.speed)
-        }
-    }
-    var loadFor by remember { mutableStateOf<Side?>(null) }
-    var waveMode by remember { mutableStateOf(WaveMode.CLEAN) }
-
-    DisposableEffect(Unit) {
-        val activity = context.findActivity()
-        val previous = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        val window = activity?.window
-        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-        controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller?.hide(WindowInsetsCompat.Type.systemBars())
-        ManualDj.open(context)
-        onDispose {
-            ManualDj.close()
-            controller?.show(WindowInsetsCompat.Type.systemBars())
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            activity?.requestedOrientation = previous
-        }
-    }
-    BackHandler { onClose() }
-    LaunchedEffect(st.a.songId, st.b.songId) {
-        listOfNotNull(st.a.songId, st.b.songId).forEach {
-            vm.requestAnalysis(it)
-            WaveDetailStore.request(it)
-        }
-    }
-    LaunchedEffect(st.note) {
-        st.note?.let {
-            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
-            ManualDj.consumeNote()
-        }
-    }
-
-    val aA = st.a.songId?.let { analyses[it] }
-    val aB = st.b.songId?.let { analyses[it] }
-    // Coarse waveform straight away, the detailed one as soon as it's ready.
-    val waveA = remember(aA, waves[st.a.songId]) { waves[st.a.songId] ?: aA?.let { WaveData.coarse(it) } }
-    val waveB = remember(aB, waves[st.b.songId]) { waves[st.b.songId] ?: aB?.let { WaveData.coarse(it) } }
-
-    BoxWithConstraints(
-        Modifier
-            .fillMaxSize()
-            .background(Brush.radialGradient(listOf(Color(0xFF1B0B2E), Bg), radius = 1400f, center = Offset(1000f, 1600f)))
-            .background(Bg.copy(alpha = 0.35f))
-            .pointerInput(Unit) { detectTapGestures { } },
-        contentAlignment = Alignment.Center,
-    ) {
-        val u = min(maxWidth.value / 844f, maxHeight.value / 390f)
-        val sc = remember(u) { Sc(u) }
-        Column(
-            Modifier.width(sc.d(844)).height(sc.d(390)).padding(sc.d(8)),
-            verticalArrangement = Arrangement.spacedBy(sc.d(4)),
-        ) {
-            Header(
-                sc, st.a, st.b, st.smartFader, st.sharpCurve, st.quantize, aA, aB, clockA, clockB, waveMode,
-                onClose = onClose,
-                onLoad = { loadFor = it },
-                onWaveMode = { waveMode = if (waveMode == WaveMode.CLEAN) WaveMode.BAND3 else WaveMode.CLEAN },
-            )
-            WaveArea(sc, st.a, st.b, aA, aB, waveA, waveB, clockA, clockB, waveMode)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
-                Deck(sc, Side.A, st.a, st.pitchRange, vm, clockA)
-                Mixer(sc, st)
-                Deck(sc, Side.B, st.b, st.pitchRange, vm, clockB)
-            }
-        }
-    }
-
-    loadFor?.let { side ->
-        LoadSheet(vm, side, st, analyses, onDismiss = { loadFor = null })
-    }
-}
-
 // ------------------------------------------------------------------ header (deck info)
-
-@Composable
-private fun Header(
-    sc: Sc,
-    a: ManualDj.Deck,
-    b: ManualDj.Deck,
-    smartFader: Boolean,
-    sharpCurve: Boolean,
-    quantize: Boolean,
-    aA: TrackAnalysis?,
-    aB: TrackAnalysis?,
-    clockA: PlayheadClock,
-    clockB: PlayheadClock,
-    waveMode: WaveMode,
-    onClose: () -> Unit,
-    onLoad: (Side) -> Unit,
-    onWaveMode: () -> Unit,
-) {
-    Row(Modifier.fillMaxWidth().height(sc.d(26)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(sc.d(8))) {
-        Box(
-            Modifier.size(sc.d(26)).clip(CircleShape).border(1.dp, PadBorder, CircleShape).clickable(onClick = onClose),
-            contentAlignment = Alignment.Center,
-        ) { Text("✕", color = Dim, fontSize = sc.s(11)) }
-        DeckInfo(sc, Side.A, a, aA, b, aB, clockA, Modifier.weight(1f)) { onLoad(Side.A) }
-        Column(Modifier.width(sc.d(180)), horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(horizontalArrangement = Arrangement.spacedBy(sc.d(3))) {
-                Toggle(sc, "SMART", smartFader, Lime, sc.d(46)) { ManualDj.toggleSmartFader() }
-                Toggle(sc, "CUT", sharpCurve, Gold, sc.d(32)) { ManualDj.setSharpCurve(!sharpCurve) }
-                Toggle(sc, "QUANT", quantize, Cyan, sc.d(44)) { ManualDj.toggleQuantize() }
-                Toggle(sc, waveMode.label, true, if (waveMode == WaveMode.BAND3) Band3Mid else Ink, sc.d(46), onWaveMode)
-            }
-        }
-        DeckInfo(sc, Side.B, b, aB, a, aA, clockB, Modifier.weight(1f)) { onLoad(Side.B) }
-    }
-}
-
-/**
- * One deck's info, like a rekordbox deck header: title and artist (tap to load), tempo,
- * key in its Camelot colour with a compatibility dot, a countdown to the next phrase and the
- * remaining time, which flashes red in the last 30 seconds.
- */
-@Composable
-private fun DeckInfo(
-    sc: Sc,
-    side: Side,
-    d: ManualDj.Deck,
-    a: TrackAnalysis?,
-    other: ManualDj.Deck,
-    otherA: TrackAnalysis?,
-    clock: PlayheadClock,
-    modifier: Modifier,
-    onLoad: () -> Unit,
-) {
-    val right = side == Side.B
-    val acc = accent(side)
-    val title = @Composable {
-        Row(
-            Modifier.clip(RoundedCornerShape(sc.d(4))).clickable(onClick = onLoad).padding(horizontal = sc.d(2)),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (!right) DeckBadge(sc, side)
-            if (!right) Spacer(Modifier.width(sc.d(6)))
-            Column(horizontalAlignment = if (right) Alignment.End else Alignment.Start) {
-                Text(
-                    d.title.ifEmpty { "Tap to load a track" }, color = if (d.songId == null) Dim else Color.White,
-                    fontSize = sc.s(11.5), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    if (d.songId == null) "Deck ${side.name}" else d.artist, color = Dim, fontSize = sc.s(9.5),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (right) Spacer(Modifier.width(sc.d(6)))
-            if (right) DeckBadge(sc, side)
-        }
-    }
-    val readout = @Composable {
-        Column(horizontalAlignment = if (right) Alignment.Start else Alignment.End) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(sc.d(4))) {
-                if (right) KeyChip(sc, d, a, other, otherA)
-                Text(a?.let { "%.1f".format(it.bpm * d.speed) } ?: "—", color = Color.White, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = sc.s(13))
-                if (!right) KeyChip(sc, d, a, other, otherA)
-            }
-            CountdownText(sc, d.speed, a, clock, acc)
-        }
-    }
-    val time = @Composable {
-        Column(horizontalAlignment = if (right) Alignment.Start else Alignment.End) {
-            ClockTexts(sc, d.durationMs, d.playing, clock)
-        }
-    }
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(sc.d(8))) {
-        if (!right) {
-            Box(Modifier.weight(1f)) { title() }
-            readout()
-            time()
-        } else {
-            time()
-            readout()
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { title() }
-        }
-    }
-}
-
-/** Tempo change and the countdown to the next phrase; redrawn once per beat, not once per frame. */
-@Composable
-private fun CountdownText(sc: Sc, speed: Float, a: TrackAnalysis?, clock: PlayheadClock, color: Color) {
-    val count by remember(a, clock) { derivedStateOf { a?.let { countdown(it, clock.ms.toLong()) } } }
-    val tempo = (speed - 1f) * 100f
-    Text(
-        "${if (tempo >= 0) "+" else ""}${"%.1f".format(tempo)}%" + (count?.let { "  ▸ $it" } ?: ""),
-        color = color, fontFamily = Mono, fontSize = sc.s(8.5), maxLines = 1,
-    )
-}
-
-/** Remaining and elapsed time; remaining flashes red in the last 30 seconds. */
-@Composable
-private fun ClockTexts(sc: Sc, durationMs: Long, playing: Boolean, clock: PlayheadClock) {
-    val remaining by remember(durationMs, clock) {
-        derivedStateOf { "-" + formatClock((durationMs - clock.ms.toLong()).coerceAtLeast(0L)) }
-    }
-    val elapsed by remember(clock) { derivedStateOf { formatClock(clock.ms.toLong().coerceAtLeast(0L)) } }
-    val color by remember(durationMs, playing, clock) {
-        derivedStateOf {
-            val nearEnd = playing && durationMs > 0 && durationMs - clock.ms < 30_000
-            if (!nearEnd) Color.White else if ((clock.ms / 500).toLong() % 2 == 0L) Red else Gold
-        }
-    }
-    Text(remaining, color = color, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = sc.s(12))
-    Text(elapsed, color = Dim, fontFamily = Mono, fontSize = sc.s(8.5))
-}
-
-@Composable
-private fun DeckBadge(sc: Sc, side: Side) {
-    Box(
-        Modifier.size(sc.d(16)).clip(RoundedCornerShape(sc.d(3))).background(accent(side).copy(alpha = 0.18f))
-            .border(1.dp, accent(side), RoundedCornerShape(sc.d(3))),
-        contentAlignment = Alignment.Center,
-    ) { Text(side.name, color = accent(side), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = sc.s(9)) }
-}
-
-/** Key in its Camelot colour, with a dot showing how well it mixes with the other deck. */
-@Composable
-private fun KeyChip(sc: Sc, d: ManualDj.Deck, a: TrackAnalysis?, other: ManualDj.Deck, otherA: TrackAnalysis?) {
-    if (a == null) {
-        Text("—", color = Dim, fontFamily = Mono, fontSize = sc.s(10))
-        return
-    }
-    val key = ManualDj.shiftedKey(a.keyIndex, d.keyShift)
-    val color = keyColor(key)
-    val compat = otherA?.let { Camelot.compatibility(key, ManualDj.shiftedKey(it.keyIndex, other.keyShift)) }
-    Row(
-        Modifier.clip(RoundedCornerShape(sc.d(3))).background(color.copy(alpha = 0.16f))
-            .border(1.dp, color, RoundedCornerShape(sc.d(3))).padding(horizontal = sc.d(4), vertical = sc.d(1)),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            Camelot.code(key) + if (d.keyShift != 0) "${if (d.keyShift > 0) "+" else ""}${d.keyShift}" else "",
-            color = color, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = sc.s(9),
-        )
-        if (compat != null) {
-            Spacer(Modifier.width(sc.d(3)))
-            Box(
-                Modifier.size(sc.d(5)).clip(CircleShape).background(
-                    when {
-                        compat >= 0.85f -> Lime
-                        compat >= 0.55f -> Gold
-                        else -> Red
-                    },
-                ),
-            )
-        }
-    }
-}
 
 /** Beats left until the next phrase, as bars.beats (CDJ beat countdown), e.g. "DROP 7.3". */
 private fun countdown(a: TrackAnalysis, posMs: Long): String {
@@ -487,35 +232,499 @@ private fun Toggle(sc: Sc, label: String, on: Boolean, color: Color, width: Dp, 
 
 // ------------------------------------------------------------------ enlarged waveform area
 
+/** What is open below the decks. */
+private enum class Panel(val label: String) {
+    SONGS("Songs"), CUES("Hot cues"), LOOPS("Loops"), ROLLS("Rolls"), JUMP("Jump"), FX("FX"), KEY("Key")
+}
+
 /**
- * Both decks' waveforms stacked like rekordbox's enlarged waveform, on the same time scale so the
- * beat grids can be compared, with a phase meter between them and a phrase-coloured overview
- * outside each one. Pinch to zoom, double-tap to reset; drag a waveform to nudge (playing) or
- * scrub (paused); tap an overview to jump there.
+ * Full-screen, landscape two-deck DJ setup: both moving waveforms on top, two big platters with
+ * EQ, tempo and volume beside them, PLAY and CUE always in reach, and tabs that open the song
+ * list, hot cues, loops, effects and keys while the waveforms keep running.
  */
 @Composable
-private fun WaveArea(
-    sc: Sc,
-    a: ManualDj.Deck,
-    b: ManualDj.Deck,
-    aA: TrackAnalysis?,
-    aB: TrackAnalysis?,
-    waveA: WaveData?,
-    waveB: WaveData?,
-    clockA: PlayheadClock,
-    clockB: PlayheadClock,
-    mode: WaveMode,
+fun DjDeckScreen(vm: MusicViewModel, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val st by ManualDj.state.collectAsStateWithLifecycle()
+    val analyses by vm.analyses.collectAsStateWithLifecycle()
+    val waves by WaveDetailStore.waves.collectAsStateWithLifecycle()
+    // The two playheads. Only what moves with them reads them, while drawing.
+    val clockA = remember { PlayheadClock() }
+    val clockB = remember { PlayheadClock() }
+    LaunchedEffect(Unit) {
+        while (true) withFrameNanos { now ->
+            val s = ManualDj.state.value
+            if (s.a.scratching) clockA.follow(now, ManualDj.positionMs(Side.A))
+            else clockA.frame(now, ManualDj.positionMs(Side.A), s.a.playing, s.a.speed)
+            if (s.b.scratching) clockB.follow(now, ManualDj.positionMs(Side.B))
+            else clockB.frame(now, ManualDj.positionMs(Side.B), s.b.playing, s.b.speed)
+        }
+    }
+    var searchFor by remember { mutableStateOf<Side?>(null) }
+    var waveMode by remember { mutableStateOf(WaveMode.COLOUR) }
+    var panel by remember { mutableStateOf<Panel?>(null) }
+
+    DisposableEffect(Unit) {
+        val activity = context.findActivity()
+        val previous = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val window = activity?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        ManualDj.open(context)
+        onDispose {
+            ManualDj.close()
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            activity?.requestedOrientation = previous
+        }
+    }
+    BackHandler { if (panel != null) panel = null else onClose() }
+    LaunchedEffect(st.a.songId, st.b.songId) {
+        listOfNotNull(st.a.songId, st.b.songId).forEach {
+            vm.requestAnalysis(it)
+            WaveDetailStore.request(it)
+        }
+    }
+    LaunchedEffect(st.note) {
+        st.note?.let {
+            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            ManualDj.consumeNote()
+        }
+    }
+
+    val aA = st.a.songId?.let { analyses[it] }
+    val aB = st.b.songId?.let { analyses[it] }
+    // Coarse waveform straight away, the detailed one as soon as it's ready.
+    val waveA = remember(aA, waves[st.a.songId]) { waves[st.a.songId] ?: aA?.let { WaveData.coarse(it) } }
+    val waveB = remember(aB, waves[st.b.songId]) { waves[st.b.songId] ?: aB?.let { WaveData.coarse(it) } }
+
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Bg).pointerInput(Unit) { detectTapGestures { } },
+        contentAlignment = Alignment.Center,
+    ) {
+        val u = min(maxWidth.value / 844f, maxHeight.value / 390f)
+        val sc = remember(u) { Sc(u) }
+        CompositionLocalProvider(LocalTextStyle provides TextStyle(fontFamily = Sans, fontWeight = FontWeight.SemiBold, color = Ink)) {
+            Column(Modifier.width(sc.d(844)).height(sc.d(390)).padding(horizontal = sc.d(10), vertical = sc.d(3))) {
+                Row(Modifier.fillMaxWidth().height(sc.d(35)), horizontalArrangement = Arrangement.spacedBy(sc.d(8))) {
+                    DeckBar(sc, Side.A, st.a, aA, st.b, aB, clockA, Modifier.weight(1f)) { panel = Panel.SONGS }
+                    DeckBar(sc, Side.B, st.b, aB, st.a, aA, clockB, Modifier.weight(1f)) { panel = Panel.SONGS }
+                }
+                Spacer(Modifier.height(sc.d(3)))
+                Waves(sc, st.a, st.b, aA, aB, waveA, waveB, clockA, clockB, waveMode)
+                Spacer(Modifier.height(sc.d(2)))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(sc.d(8))) {
+                    Box(Modifier.weight(1f)) { Overview(sc, Side.A, st.a, aA, clockA) }
+                    Box(Modifier.weight(1f)) { Overview(sc, Side.B, st.b, aB, clockB) }
+                }
+                Spacer(Modifier.height(sc.d(3)))
+                if (panel == null) {
+                    Row(Modifier.fillMaxWidth().height(sc.d(174)), horizontalArrangement = Arrangement.SpaceBetween) {
+                        DeckZone(sc, Side.A, st.a, aA, st.pitchRange, vm, clockA)
+                        Middle(sc, st, aA, aB, clockA, clockB)
+                        DeckZone(sc, Side.B, st.b, aB, st.pitchRange, vm, clockB)
+                    }
+                    Spacer(Modifier.height(sc.d(4)))
+                }
+                Row(Modifier.fillMaxWidth().height(sc.d(42)), horizontalArrangement = Arrangement.spacedBy(sc.d(8))) {
+                    Transport(sc, Side.A, st.a, st.quantize, Modifier.weight(1f))
+                    Transport(sc, Side.B, st.b, st.quantize, Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(sc.d(4)))
+                Row(
+                    Modifier.fillMaxWidth().height(sc.d(34)).clip(RoundedCornerShape(sc.d(4))).background(PanelBg),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Panel.entries.forEach { p ->
+                        val on = p == panel
+                        Box(
+                            Modifier.width(sc.d(72)).fillMaxHeight().clip(RoundedCornerShape(sc.d(4))).background(if (on) Ink else Color.Transparent)
+                                .clickable { panel = if (on) null else p },
+                            contentAlignment = Alignment.Center,
+                        ) { Text(p.label, color = if (on) Bg else Soft, fontSize = sc.s(13.5), maxLines = 1) }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (panel != null) {
+                        HFader(sc, sc.d(250), sc.d(34), st.crossfader, onChange = { ManualDj.setCrossfader(it) }, onReset = { ManualDj.setCrossfader(0.5f) })
+                        Spacer(Modifier.width(sc.d(8)))
+                    } else {
+                        TextKey(sc, "Waves: ${waveMode.label}") { waveMode = WaveMode.entries[(waveMode.ordinal + 1) % WaveMode.entries.size] }
+                        TextKey(sc, "Close decks", onClose)
+                    }
+                }
+                panel?.let { open ->
+                    Spacer(Modifier.height(sc.d(4)))
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        when (open) {
+                            Panel.SONGS -> SongPanel(sc, vm, st, analyses) { searchFor = it }
+                            Panel.FX -> Row(horizontalArrangement = Arrangement.spacedBy(sc.d(8))) {
+                                FxPanel(sc, Side.A, st.a, st, Modifier.weight(1f)); FxPanel(sc, Side.B, st.b, st, Modifier.weight(1f))
+                            }
+                            else -> Row(horizontalArrangement = Arrangement.spacedBy(sc.d(8))) {
+                                val mode = when (open) { Panel.CUES -> PadMode.CUE; Panel.LOOPS -> PadMode.LOOP; Panel.ROLLS -> PadMode.ROLL; Panel.JUMP -> PadMode.JUMP; else -> PadMode.KEY }
+                                PadGrid(sc, Side.A, st.a, mode, Modifier.weight(1f)); PadGrid(sc, Side.B, st.b, mode, Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    searchFor?.let { side ->
+        LoadSheet(vm, side, st, analyses, onDismiss = { searchFor = null })
+    }
+}
+
+@Composable
+private fun TextKey(sc: Sc, label: String, onClick: () -> Unit) {
+    Box(Modifier.fillMaxHeight().clip(RoundedCornerShape(sc.d(4))).clickable(onClick = onClick).padding(horizontal = sc.d(12)), contentAlignment = Alignment.Center) {
+        Text(label, fontSize = sc.s(13.5), maxLines = 1)
+    }
+}
+
+// ------------------------------------------------------------------ deck bar
+
+/** One deck's song: title, key, the countdown to the next part and the time left. Tap to pick a song. */
+@Composable
+private fun DeckBar(
+    sc: Sc, side: Side, d: ManualDj.Deck, a: TrackAnalysis?, other: ManualDj.Deck, otherA: TrackAnalysis?,
+    clock: PlayheadClock, modifier: Modifier, onLoad: () -> Unit,
 ) {
-    var zoomMs by remember { mutableFloatStateOf(12000f) }
+    val acc = accent(side)
+    Row(
+        modifier.fillMaxHeight().clip(RoundedCornerShape(sc.d(4))).background(Color(0xFF1A1C1E)).border(1.5.dp, acc, RoundedCornerShape(sc.d(4)))
+            .clickable(onClick = onLoad).padding(horizontal = sc.d(9)),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(sc.d(8)),
+    ) {
+        Text(side.name, color = acc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = sc.s(22))
+        Text(
+            buildAnnotatedString {
+                if (d.songId == null) append("Tap to choose a song") else {
+                    append(d.title)
+                    withStyle(SpanStyle(color = Soft, fontWeight = FontWeight.Medium)) { append("  " + d.artist) }
+                }
+            },
+            fontSize = sc.s(14.5), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        )
+        val count by remember(a, clock) { derivedStateOf { a?.let { countdown(it, clock.ms.toLong()) } } }
+        count?.let { Text(it, color = acc, fontSize = sc.s(12), maxLines = 1) }
+        if (a != null) {
+            val key = ManualDj.shiftedKey(a.keyIndex, d.keyShift)
+            val fits = otherA == null || Camelot.compatibility(key, ManualDj.shiftedKey(otherA.keyIndex, other.keyShift)) >= 0.55f
+            Text(
+                Camelot.code(key) + if (d.keyShift != 0) " ${if (d.keyShift > 0) "+" else ""}${d.keyShift}" else "",
+                color = Color(0xFF17130A), fontWeight = FontWeight.Bold, fontSize = sc.s(14), maxLines = 1,
+                modifier = Modifier.clip(RoundedCornerShape(sc.d(3))).background(if (fits) Amber else Red).padding(horizontal = sc.d(8), vertical = sc.d(3)),
+            )
+        }
+        val left by remember(d.durationMs, clock) { derivedStateOf { "-" + formatClock((d.durationMs - clock.ms.toLong()).coerceAtLeast(0L)) } }
+        val warn by remember(d.durationMs, d.playing, clock) {
+            derivedStateOf { d.playing && d.durationMs > 0 && d.durationMs - clock.ms < 30_000 && (clock.ms / 500).toLong() % 2 == 0L }
+        }
+        Text(left, color = if (warn) Red else Ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = sc.s(23), maxLines = 1)
+    }
+}
+
+/** Both moving waveforms on one time scale, with a thin gauge between them showing how the beats line up. */
+@Composable
+private fun Waves(
+    sc: Sc, a: ManualDj.Deck, b: ManualDj.Deck, aA: TrackAnalysis?, aB: TrackAnalysis?, waveA: WaveData?, waveB: WaveData?,
+    clockA: PlayheadClock, clockB: PlayheadClock, mode: WaveMode,
+) {
+    var zoomMs by remember { mutableFloatStateOf(9000f) }
     val onZoom: (Float) -> Unit = { z -> zoomMs = (zoomMs / z).coerceIn(2500f, 32000f) }
-    val onReset: () -> Unit = { zoomMs = 12000f }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(sc.d(4))).border(1.dp, PanelBorder, RoundedCornerShape(sc.d(4)))) {
-        Overview(sc, Side.A, a, aA, clockA)
+    val onReset: () -> Unit = { zoomMs = 9000f }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(sc.d(3)))) {
         ScrollWave(sc, Side.A, a, aA, waveA, clockA, zoomMs, mode, onZoom, onReset)
         PhaseMeter(sc, a, b, aA, aB, clockA, clockB)
         ScrollWave(sc, Side.B, b, aB, waveB, clockB, zoomMs, mode, onZoom, onReset)
-        Overview(sc, Side.B, b, aB, clockB)
     }
+}
+
+// ------------------------------------------------------------------ deck
+
+@Composable
+private fun DeckZone(sc: Sc, side: Side, d: ManualDj.Deck, a: TrackAnalysis?, pitchRange: Int, vm: MusicViewModel, clock: PlayheadClock) {
+    val acc = accent(side)
+    val eq = @Composable {
+        Column(Modifier.width(sc.d(42)).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween, horizontalAlignment = Alignment.CenterHorizontally) {
+            Knob(sc, d.eqHigh, "High", Color(0xFF6FA8FF), sc.d(40)) { ManualDj.setEq(side, 0, it) }
+            Knob(sc, d.eqMid, "Mid", Color(0xFF62DE8F), sc.d(40)) { ManualDj.setEq(side, 1, it) }
+            Knob(sc, d.eqLow, "Low", Color(0xFFFF6B6B), sc.d(40)) { ManualDj.setEq(side, 2, it) }
+        }
+    }
+    val pitch = @Composable {
+        Column(Modifier.width(sc.d(50)).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween, horizontalAlignment = Alignment.CenterHorizontally) {
+            val pct = d.pitch * pitchRange
+            Text("${if (pct > 0.04f) "+" else ""}${"%.1f".format(pct)}%", fontSize = sc.s(12), maxLines = 1)
+            VFader(
+                sc, sc.d(44), sc.d(110), (d.pitch + 1f) / 2f, if (d.synced) acc else Cap, center = true, fill = acc,
+                onChange = { ManualDj.setPitch(side, it * 2f - 1f) }, onReset = { ManualDj.setPitch(side, 0f) },
+            )
+            Text(a?.let { "%.1f".format(it.bpm * d.speed) } ?: "–", color = acc, fontWeight = FontWeight.Bold, fontSize = sc.s(15.5), maxLines = 1)
+            Text(
+                "±$pitchRange%", color = Soft, fontSize = sc.s(11.5),
+                modifier = Modifier.clip(RoundedCornerShape(sc.d(4))).background(Key).clickable { ManualDj.setPitchRange(if (pitchRange == 8) 16 else if (pitchRange == 16) 4 else 8) }
+                    .padding(horizontal = sc.d(8), vertical = sc.d(3)),
+            )
+        }
+    }
+    val volume = @Composable {
+        Column(Modifier.width(sc.d(48)).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween, horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                Modifier.size(sc.d(48), sc.d(28)).clip(RoundedCornerShape(sc.d(14))).background(if (d.vinyl) acc else Key).clickable { ManualDj.toggleVinyl(side) },
+                contentAlignment = Alignment.Center,
+            ) { Text("VINYL", color = if (d.vinyl) Bg else Soft, fontWeight = FontWeight.Bold, fontSize = sc.s(12)) }
+            VFader(
+                sc, sc.d(42), sc.d(122), d.volume, Cap, center = false, fill = acc,
+                onChange = { ManualDj.setVolume(side, it) }, onReset = { ManualDj.setVolume(side, 1f) },
+            )
+            Text("Volume", color = Soft, fontSize = sc.s(11.5), maxLines = 1)
+        }
+    }
+    val jog = @Composable { Jog(side, d, vm, clock, sc.d(174)) }
+    Row(horizontalArrangement = Arrangement.spacedBy(sc.d(8))) {
+        if (side == Side.A) { eq(); pitch(); jog(); volume() } else { volume(); jog(); pitch(); eq() }
+    }
+}
+
+/** Between the decks: a small light show on the beat, how the crossfader behaves, and the crossfader. */
+@Composable
+private fun Middle(sc: Sc, st: ManualDj.State, aA: TrackAnalysis?, aB: TrackAnalysis?, clockA: PlayheadClock, clockB: PlayheadClock) {
+    Column(Modifier.width(sc.d(132)).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
+        val showA = st.a.level >= st.b.level
+        Canvas(Modifier.fillMaxWidth().height(sc.d(66)).clip(RoundedCornerShape(sc.d(4))).background(Color(0xFF0B0720))) {
+            val clock = if (showA) clockA else clockB
+            val an = if (showA) aA else aB
+            val on = if (showA) st.a.level else st.b.level
+            val beat = an?.beatAt(clock.ms.toLong()) ?: 0.0
+            val kick = if (on > 0f) Math.exp(-DjMath.frac(beat) * 4.0).toFloat() * on.coerceIn(0f, 1f) else 0f
+            val horizon = size.height * 0.68f
+            val c = Offset(size.width / 2f, horizon - size.height * 0.12f)
+            drawCircle(Color(0xFFFF7A4D).copy(alpha = 0.18f + 0.3f * kick), size.height * (0.36f + 0.12f * kick), c)
+            drawCircle(Color(0xFFFF7A4D), size.height * (0.27f + 0.05f * kick), c)
+            drawRect(Color(0xFF1A0B3A), Offset(0f, horizon), Size(size.width, size.height - horizon))
+            val line = Color(0xFFD43CC8).copy(alpha = 0.55f + 0.45f * kick)
+            for (i in -8..8) drawLine(line, Offset(size.width / 2f + i * size.width * 0.05f, horizon), Offset(size.width / 2f + i * size.width * 0.19f, size.height), 1.5f)
+            for (i in 0..3) {
+                val t = ((i + DjMath.frac(beat)) / 4.0).toFloat()
+                val y = horizon + t * t * (size.height - horizon)
+                drawLine(line, Offset(0f, y), Offset(size.width, y), 1.5f)
+            }
+        }
+        OutlineKey(sc, "Smart fade", st.smartFader, Color(0xFF6CD8E8)) { ManualDj.toggleSmartFader() }
+        OutlineKey(sc, "Fast cut", st.sharpCurve, Color(0xFFA48BE8)) { ManualDj.setSharpCurve(!st.sharpCurve) }
+        HFader(sc, sc.d(132), sc.d(38), st.crossfader, onChange = { ManualDj.setCrossfader(it) }, onReset = { ManualDj.setCrossfader(0.5f) })
+    }
+}
+
+@Composable
+private fun OutlineKey(sc: Sc, label: String, on: Boolean, color: Color, onClick: () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().height(sc.d(28)).clip(RoundedCornerShape(sc.d(4))).background(if (on) color else Color.Transparent)
+            .border(1.5.dp, color, RoundedCornerShape(sc.d(4))).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Text(label, color = if (on) Bg else color, fontSize = sc.s(13)) }
+}
+
+/** Loop size, quantize, SYNC, CUE and PLAY. Always on screen. */
+@Composable
+private fun Transport(sc: Sc, side: Side, d: ManualDj.Deck, quantize: Boolean, modifier: Modifier) {
+    val acc = accent(side)
+    val looping = d.loopStartMs != null && !d.rolling
+    val name = "deck ${side.name}"
+    val loop = @Composable {
+        Row(horizontalArrangement = Arrangement.spacedBy(sc.d(3))) {
+            MainKey(sc, "½", "Halve the loop on $name", sc.d(38), Key, Ink, 17) { ManualDj.scaleAutoLoop(side, 0.5f) }
+            MainKey(sc, beatLabel(if (looping) d.loopBeats else d.autoLoopBeats), "Loop on $name", sc.d(46), if (looping) acc else Key, if (looping) Bg else acc, 17) { ManualDj.toggleAutoLoop(side) }
+            MainKey(sc, "×2", "Double the loop on $name", sc.d(38), Key, Ink, 17) { ManualDj.scaleAutoLoop(side, 2f) }
+        }
+    }
+    val q = @Composable { MainKey(sc, "Q", "Quantize", sc.d(42), if (quantize) acc else Key, if (quantize) Bg else Soft, 17) { ManualDj.toggleQuantize() } }
+    val sync = @Composable { MainKey(sc, "SYNC", "Sync $name", sc.d(64), if (d.synced) acc else Key, if (d.synced) Bg else Ink, 15) { ManualDj.sync(side) } }
+    val cue = @Composable { MainKey(sc, "CUE", "Cue $name", sc.d(64), Key, Gold, 17) { ManualDj.cue(side) } }
+    val play = @Composable { MainKey(sc, if (d.playing) "PAUSE" else "PLAY", "Play or pause $name", sc.d(92), if (d.playing) acc else Ink, Bg, 17) { ManualDj.togglePlay(side) } }
+    Row(modifier, horizontalArrangement = Arrangement.SpaceBetween) {
+        if (side == Side.A) { loop(); q(); sync(); cue(); play() } else { play(); cue(); sync(); q(); loop() }
+    }
+}
+
+@Composable
+private fun MainKey(sc: Sc, label: String, description: String, width: Dp, fill: Color, ink: Color, size: Int, onClick: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    val act by rememberUpdatedState(onClick)
+    var down by remember { mutableStateOf(false) }
+    Box(
+        Modifier
+            .size(width, sc.d(42))
+            .graphicsLayer { val s = if (down) 0.95f else 1f; scaleX = s; scaleY = s }
+            .clip(RoundedCornerShape(sc.d(5)))
+            .background(fill)
+            .border(1.dp, if (fill == Key) KeyEdge else Color.Transparent, RoundedCornerShape(sc.d(5)))
+            .semantics { contentDescription = description; role = Role.Button; onClick { act(); true } }
+            // Acts when touched, not when let go: on a deck, timing is everything.
+            .pointerInput(Unit) {
+                detectTapGestures(onPress = {
+                    down = true
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    act()
+                    tryAwaitRelease()
+                    down = false
+                })
+            },
+        contentAlignment = Alignment.Center,
+    ) { Text(label, color = ink, fontWeight = FontWeight.Bold, fontSize = sc.s(size), maxLines = 1) }
+}
+
+// ------------------------------------------------------------------ panels
+
+@Composable
+private fun PadGrid(sc: Sc, side: Side, d: ManualDj.Deck, mode: PadMode, modifier: Modifier) {
+    BoxWithConstraints(modifier.fillMaxHeight()) {
+        val gap = sc.d(5)
+        val w = (maxWidth - gap * 3) / 4
+        val h = (maxHeight - gap) / 2
+        Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+            for (row in 0..1) Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                for (col in 0..3) Pad(sc, side, d, mode, row * 4 + col, w, h, accent(side))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FxPanel(sc: Sc, side: Side, d: ManualDj.Deck, st: ManualDj.State, modifier: Modifier) {
+    val acc = accent(side)
+    BoxWithConstraints(modifier.fillMaxHeight()) {
+        val gap = sc.d(5)
+        val w = (maxWidth - gap * 3) / 4
+        val h = (maxHeight - gap) / 2
+        val beats = listOf(0.25f, 0.5f, 0.75f, 1f)
+        val at = beats.indexOf(st.echoBeats).coerceAtLeast(0)
+        val depths = listOf(0.3f, 0.6f, 0.9f)
+        Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                PadButton(sc, "Echo", w, h, if (d.echo) acc else null, acc, sub = if (d.echo) "On" else "Off", onTap = { ManualDj.toggleEcho(side) })
+                PadButton(sc, listOf("¼", "½", "¾", "1")[at], w, h, null, acc, sub = "Echo beat", onTap = { ManualDj.setEchoBeats(beats[(at + 1) % beats.size]) })
+                PadButton(sc, "${(st.fxDepth * 100).toInt()}%", w, h, null, acc, sub = "Echo depth", onTap = {
+                    ManualDj.setFxDepth(depths[(depths.indexOfFirst { abs(it - st.fxDepth) < 0.05f } + 1) % depths.size])
+                })
+                PadButton(sc, "Slip", w, h, if (d.slip) acc else null, acc, sub = if (d.slip) "On" else "Off", onTap = { ManualDj.toggleSlip(side) })
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                Column(
+                    Modifier.size(w * 2 + gap, h).clip(RoundedCornerShape(sc.d(5))).background(Key).padding(horizontal = sc.d(10), vertical = sc.d(6)),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    val f = d.filter
+                    Text(if (f < 0.47f) "Filter: treble cut" else if (f > 0.53f) "Filter: bass cut" else "Filter: off", fontSize = sc.s(13))
+                    HFader(sc, w * 2 + gap - sc.d(20), sc.d(38), f, plain = acc, onChange = { ManualDj.setEq(side, 3, if (abs(it - 0.5f) < 0.03f) 0.5f else it) }, onReset = { ManualDj.setEq(side, 3, 0.5f) })
+                }
+                PadButton(sc, "Vocals", w, h, if (d.stem == 2) acc else null, acc, sub = "Only", onTap = { ManualDj.setStem(side, 2) })
+                PadButton(sc, "Music", w, h, if (d.stem == 1) acc else null, acc, sub = "Only", onTap = { ManualDj.setStem(side, 1) })
+            }
+        }
+    }
+}
+
+private enum class SongList(val label: String) { MATCHES("Good matches"), ALL("All songs"), FAVORITES("Favorites"), RECENT("Recently added") }
+
+/** Picking the next song without leaving the decks: how well each one fits, and A / B to load it. */
+@Composable
+private fun SongPanel(sc: Sc, vm: MusicViewModel, st: ManualDj.State, analyses: Map<Long, TrackAnalysis>, onSearch: (Side) -> Unit) {
+    val library by vm.library.collectAsStateWithLifecycle()
+    val favorites by vm.favorites.collectAsStateWithLifecycle()
+    // Songs should fit what people are hearing now.
+    val reference = if (st.b.playing && (!st.a.playing || st.crossfader > 0.5f)) st.b else st.a
+    val refA = reference.songId?.let { analyses[it] }
+    val refKey = refA?.let { ManualDj.shiftedKey(it.keyIndex, reference.keyShift) }
+    val refBpm = refA?.let { it.bpm * (1f + reference.pitch * st.pitchRange / 100f) }
+    var list by remember { mutableStateOf(if (refA != null) SongList.MATCHES else SongList.ALL) }
+
+    fun fit(a: TrackAnalysis): Float {
+        if (refKey == null || refBpm == null) return 0f
+        val tempo = (1f - abs(Camelot.tempoRatio(a.bpm, refBpm) - 1f) / 0.08f).coerceIn(0f, 1f)
+        return Camelot.compatibility(a.keyIndex, refKey) * 0.6f + tempo * 0.4f
+    }
+    val songs = remember(library, favorites, analyses, list, refKey, refBpm) {
+        when (list) {
+            SongList.MATCHES -> library.songs.filter { it.id != reference.songId }.mapNotNull { s -> analyses[s.id]?.let { s to fit(it) } }.filter { it.second > 0.45f }.sortedByDescending { it.second }.take(80).map { it.first }
+            SongList.ALL -> library.songs.sortedBy { it.title.lowercase() }
+            SongList.FAVORITES -> favorites.mapNotNull { library.byId[it] }
+            SongList.RECENT -> library.songs.sortedByDescending { it.dateAdded }.take(100)
+        }
+    }
+    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(sc.d(8))) {
+        LazyColumn(Modifier.width(sc.d(150)).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(sc.d(3))) {
+            items(SongList.entries, key = { it.name }) { l ->
+                SideItem(sc, l.label, l == list) { list = l }
+            }
+            item { SideItem(sc, "Search…", false) { onSearch(if (reference === st.a) Side.B else Side.A) } }
+        }
+        if (songs.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                Text(
+                    if (list == SongList.MATCHES) "No matches yet. Songs show up here once Cadence has analysed them." else "Nothing here yet.",
+                    color = Soft, fontSize = sc.s(14),
+                )
+            }
+        } else LazyColumn(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(sc.d(3))) {
+            items(songs, key = { it.id }) { s ->
+                val a = analyses[s.id]
+                Row(
+                    Modifier.fillMaxWidth().height(sc.d(40)).clip(RoundedCornerShape(sc.d(4))).background(RowBg).padding(start = sc.d(12), end = sc.d(3)),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(sc.d(8)),
+                ) {
+                    Text(
+                        buildAnnotatedString { append(s.title); withStyle(SpanStyle(color = Soft, fontWeight = FontWeight.Medium)) { append("  " + s.artist) } },
+                        fontSize = sc.s(15.5), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    )
+                    if (a != null) {
+                        val c = refKey?.let { Camelot.compatibility(a.keyIndex, it) }
+                        val (word, ink) = when {
+                            c == null || s.id == reference.songId -> "" to Soft
+                            a.keyIndex == refKey -> "Same key" to Lime
+                            c >= 0.85f -> "Fits well" to Lime
+                            c >= 0.55f -> "Can work" to Gold
+                            else -> "" to Soft
+                        }
+                        Text(word, color = ink, fontSize = sc.s(13), maxLines = 1, modifier = Modifier.width(sc.d(64)))
+                        Text("%.0f".format(a.bpm), fontSize = sc.s(15), maxLines = 1)
+                        Text(
+                            Camelot.code(a.keyIndex), color = Color(0xFF17130A), fontWeight = FontWeight.Bold, fontSize = sc.s(13), textAlign = TextAlign.Center,
+                            modifier = Modifier.width(sc.d(36)).clip(RoundedCornerShape(sc.d(3))).background(Amber).padding(vertical = sc.d(3)),
+                        )
+                    }
+                    LoadKey(sc, "A", Color(0xFF0E4A72), Color(0xFFA6DCFF)) { ManualDj.load(Side.A, s); vm.requestAnalysis(s.id) }
+                    LoadKey(sc, "B", Color(0xFF335C0C), Color(0xFFCFF79B)) { ManualDj.load(Side.B, s); vm.requestAnalysis(s.id) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SideItem(sc: Sc, label: String, on: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().height(sc.d(40)).clip(RoundedCornerShape(sc.d(4))).background(if (on) Color(0xFF37436B) else RowBg).clickable(onClick = onClick).padding(horizontal = sc.d(12)),
+        contentAlignment = Alignment.CenterStart,
+    ) { Text(label, color = if (on) Color.White else Soft, fontSize = sc.s(14), maxLines = 1) }
+}
+
+@Composable
+private fun LoadKey(sc: Sc, name: String, fill: Color, ink: Color, onClick: () -> Unit) {
+    Box(
+        Modifier.size(sc.d(50), sc.d(34)).clip(RoundedCornerShape(sc.d(4))).background(fill).semantics { contentDescription = "Load on deck $name" }.clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Text(name, color = ink, fontWeight = FontWeight.Bold, fontSize = sc.s(18)) }
 }
 
 @Composable
@@ -539,9 +748,9 @@ private fun ScrollWave(
     Canvas(
         Modifier
             .fillMaxWidth()
-            .height(sc.d(64))
+            .height(sc.d(33))
             .graphicsLayer { clip = true }
-            .background(Bg)
+            .background(WaveBg)
             .pointerInput(side) { detectTapGestures(onDoubleTap = { resetCb() }) }
             .pointerInput(side.name + "drag") {
                 detectTransformGestures { _, pan, gestureZoom, _ ->
@@ -590,7 +799,7 @@ private fun DrawScope.drawScrollingWave(
     }
     // Waveform: lows in the middle, mids around them, highs on the outside.
     val clean = mode == WaveMode.CLEAN
-    if (wave != null) renderer.draw(this, wave, positionMs, windowMs, if (clean) CleanWave else Band3Wave)
+    if (wave != null) renderer.draw(this, wave, positionMs, windowMs, mode.colors)
     // Loop region, tinted over the waveform.
     val ls = d.loopStartMs; val le = d.loopEndMs
     if (ls != null && le != null) {
@@ -660,8 +869,9 @@ private fun Overview(sc: Sc, side: Side, d: ManualDj.Deck, a: TrackAnalysis?, cl
     Box(
         Modifier
             .fillMaxWidth()
-            .height(sc.d(7))
-            .background(Color(0xFF0B0B14))
+            .height(sc.d(12))
+            .clip(RoundedCornerShape(sc.d(2)))
+            .background(WaveBg)
             .pointerInput(side) {
                 detectTapGestures { o ->
                     val dd = currentD
@@ -723,7 +933,7 @@ private fun PhaseMeter(
     clockA: PlayheadClock,
     clockB: PlayheadClock,
 ) {
-    Canvas(Modifier.fillMaxWidth().height(sc.d(7)).graphicsLayer { }.background(Color(0xFF09090F))) {
+    Canvas(Modifier.fillMaxWidth().height(sc.d(5)).graphicsLayer { }.background(Bg)) {
         val posA = clockA.ms.toLong()
         val posB = clockB.ms.toLong()
         val w = size.width
@@ -736,8 +946,8 @@ private fun PhaseMeter(
                 drawRect(if (i == beatInBar) color else Off, Offset(x0 + i * (segW + gap), h * 0.2f), Size(segW, h * 0.6f))
             }
         }
-        barCells(aA, posA, 4f, Cyan)
-        barCells(aB, posB, w - 4f - 4 * segW - 3 * gap, Magenta)
+        barCells(aA, posA, 4f, Blue)
+        barCells(aB, posB, w - 4f - 4 * segW - 3 * gap, Green)
         // Offset gauge in the middle (±½ beat).
         val gw = w * 0.36f
         val gx = (w - gw) / 2f
@@ -761,45 +971,8 @@ private fun PhaseMeter(
 
 // ------------------------------------------------------------------ deck
 
-@Composable
-private fun Deck(sc: Sc, side: Side, d: ManualDj.Deck, pitchRange: Int, vm: MusicViewModel, clock: PlayheadClock) {
-    val acc = accent(side)
-    val pitch = @Composable { PitchColumn(sc, side, d.pitch, d.synced, pitchRange) }
-    val center = @Composable {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(sc.d(6))) {
-            Jog(side, d, vm, clock, sc.d(146))
-            Row(horizontalArrangement = Arrangement.spacedBy(sc.d(8)), verticalAlignment = Alignment.CenterVertically) {
-                Toggle(sc, "VINYL", d.vinyl, acc, sc.d(44)) { ManualDj.toggleVinyl(side) }
-                RoundButton(sc, sc.d(36), Gold, { ManualDj.cue(side) }) {
-                    Text("CUE", color = Gold, fontSize = sc.s(9.5), fontWeight = FontWeight.Bold)
-                }
-                RoundButton(sc, sc.d(36), Lime, { ManualDj.togglePlay(side) }) {
-                    Icon(if (d.playing) LineIcons.Pause else LineIcons.Play, "Play or pause", tint = Lime, modifier = Modifier.size(sc.d(18)))
-                }
-            }
-        }
-    }
-    val pads = @Composable { PadColumn(sc, side, d, acc) }
-    Row(horizontalArrangement = Arrangement.spacedBy(sc.d(6)), verticalAlignment = Alignment.Top) {
-        if (side == Side.A) { pitch(); center(); pads() } else { pads(); center(); pitch() }
-    }
-}
-
-@Composable
-private fun RoundButton(sc: Sc, size: Dp, color: Color, onClick: () -> Unit, content: @Composable () -> Unit) {
-    Box(
-        Modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(PadBg)
-            .border(1.5.dp, color, CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) { content() }
-}
-
 /** The part of the jog wheel that is the record; outside it is the rim, which nudges. */
-private const val PLATTER = 0.84f
+private const val PLATTER = 0.80f
 
 @Composable
 private fun Jog(side: Side, d: ManualDj.Deck, vm: MusicViewModel, clock: PlayheadClock, size: Dp) {
@@ -861,30 +1034,31 @@ private fun Jog(side: Side, d: ManualDj.Deck, vm: MusicViewModel, clock: Playhea
             },
         contentAlignment = Alignment.Center,
     ) {
-        // Rim and platter: drawn once (and when touched).
+        // Rim with finger dimples, and the grooved record: drawn once (and when touched).
         Canvas(Modifier.fillMaxSize().graphicsLayer { }) {
             val r = this.size.minDimension / 2f
             val c = center
-            drawCircle(Color(0xFF0B0B14), r, c)
-            for (i in 0 until 72) {
-                val t = Math.toRadians(i * 5.0)
-                val r0 = r * 0.89f; val r1 = r * 0.945f
-                drawLine(Color(0xFF262640), Offset(c.x + r0 * sin(t).toFloat(), c.y - r0 * cos(t).toFloat()), Offset(c.x + r1 * sin(t).toFloat(), c.y - r1 * cos(t).toFloat()), 1f)
+            drawCircle(Brush.linearGradient(listOf(Color(0xFF8A9095), Color(0xFF3A3E41), Color(0xFF6E7478))), r, c)
+            drawCircle(Color(0xFF202325), r * 0.965f, c)
+            for (i in 0 until 24) {
+                val t = Math.toRadians(i * 15.0)
+                val at = Offset(c.x + r * 0.885f * sin(t).toFloat(), c.y - r * 0.885f * cos(t).toFloat())
+                drawCircle(Color(0xFF4B5155), r * 0.052f, at)
+                drawCircle(Color(0xFF101213), r * 0.034f, at)
             }
-            // Platter (brighter while touched).
-            drawCircle(if (touching) Color(0xFF14142A) else Color(0xFF08080F), r * 0.82f, c)
-            drawCircle(acc.copy(alpha = if (touching) 0.5f else 0.18f), r * 0.82f, c, style = Stroke(1.5f))
+            drawCircle(if (touching) Color(0xFF17191B) else Color(0xFF0C0D0E), r * 0.79f, c)
+            for (k in 0..4) drawCircle(Color(0xFF1F2224), r * (0.47f + k * 0.065f), c, style = Stroke(1.2f))
+            drawCircle(if (touching) acc else Color(0xFF383D40), r * 0.79f, c, style = Stroke(if (touching) 3f else 2f))
         }
-        // Position ring with a neon glow (red flashes in the last 30 seconds), loop, cue and hot cues.
+        // Position ring (red flashes in the last 30 seconds), loop, cue and hot cues.
         Canvas(Modifier.fillMaxSize().graphicsLayer { }) {
             val r = this.size.minDimension / 2f
             val c = center
-            val ringR = r * 0.955f
+            val ringR = r * 0.735f
             val tl = Offset(c.x - ringR, c.y - ringR)
             val sz = Size(ringR * 2, ringR * 2)
             val ringColor = if (flash) Red else acc
-            drawArc(ringColor.copy(alpha = 0.22f), -90f, sweep, false, tl, sz, style = Stroke(r * 0.07f, cap = StrokeCap.Round))
-            drawArc(ringColor, -90f, sweep, false, tl, sz, style = Stroke(r * 0.025f, cap = StrokeCap.Round))
+            drawArc(ringColor, -90f, sweep, false, tl, sz, style = Stroke(r * 0.045f, cap = StrokeCap.Round))
             if (dur > 0) {
                 val ls = d.loopStartMs; val le = d.loopEndMs
                 if (ls != null && le != null) {
@@ -896,8 +1070,8 @@ private fun Jog(side: Side, d: ManualDj.Deck, vm: MusicViewModel, clock: Playhea
                 val cueT = Math.toRadians(d.cueMs.toDouble() / dur * 360.0)
                 drawLine(
                     Color(0xFFFF8A3D),
-                    Offset(c.x + r * 0.86f * sin(cueT).toFloat(), c.y - r * 0.86f * cos(cueT).toFloat()),
-                    Offset(c.x + r * sin(cueT).toFloat(), c.y - r * cos(cueT).toFloat()),
+                    Offset(c.x + r * 0.68f * sin(cueT).toFloat(), c.y - r * 0.68f * cos(cueT).toFloat()),
+                    Offset(c.x + r * 0.79f * sin(cueT).toFloat(), c.y - r * 0.79f * cos(cueT).toFloat()),
                     r * 0.035f,
                 )
                 d.hotCues.forEachIndexed { i, cue ->
@@ -911,43 +1085,15 @@ private fun Jog(side: Side, d: ManualDj.Deck, vm: MusicViewModel, clock: Playhea
         // Marker and album art: turned by the graphics chip, not redrawn.
         Canvas(Modifier.fillMaxSize().graphicsLayer { rotationZ = angle() }) {
             val r = this.size.minDimension / 2f
-            drawLine(acc, Offset(center.x, center.y - r * 0.36f), Offset(center.x, center.y - r * 0.8f), r * 0.03f, cap = StrokeCap.Round)
+            drawLine(Color.White, Offset(center.x, center.y - r * 0.48f), Offset(center.x, center.y - r * 0.66f), r * 0.055f, cap = StrokeCap.Round)
         }
         ArtImage(
             song?.art,
-            Modifier.size(size * 0.32f).graphicsLayer { rotationZ = angle() }.clip(CircleShape),
+            Modifier.size(size * 0.40f).graphicsLayer { rotationZ = angle() }.clip(CircleShape),
             CircleShape,
             iconSize = size * 0.12f,
         )
     }
-}
-
-@Composable
-private fun PitchColumn(sc: Sc, side: Side, pitch: Float, synced: Boolean, pitchRange: Int) {
-    val acc = accent(side)
-    val pct = pitch * pitchRange
-    Column(Modifier.width(sc.d(30)), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(sc.d(3))) {
-        Text("PITCH", color = Dim, fontSize = sc.s(8), letterSpacing = sc.s(0.8))
-        VFader(
-            sc, sc.d(28), sc.d(124), (pitch + 1f) / 2f, capColor = Cyan.takeIf { synced } ?: Ink, center = true,
-            onChange = { ManualDj.setPitch(side, it * 2f - 1f) }, onReset = { ManualDj.setPitch(side, 0f) },
-        )
-        Text("${if (pct >= 0) "+" else ""}${"%.1f".format(pct)}%", color = acc, fontFamily = Mono, fontSize = sc.s(9))
-        SmallKey(sc, "±$pitchRange", false, sc.d(30)) { ManualDj.setPitchRange(if (pitchRange == 8) 16 else if (pitchRange == 16) 4 else 8) }
-        Row(horizontalArrangement = Arrangement.spacedBy(sc.d(2))) {
-            SmallKey(sc, "♭", false, sc.d(14)) { ManualDj.shiftKey(side, -1) }
-            SmallKey(sc, "♯", false, sc.d(14)) { ManualDj.shiftKey(side, 1) }
-        }
-    }
-}
-
-@Composable
-private fun SmallKey(sc: Sc, label: String, on: Boolean, width: Dp = sc.d(32), color: Color = Ink, onClick: () -> Unit) {
-    Box(
-        Modifier.size(width, sc.d(16)).clip(RoundedCornerShape(sc.d(4))).background(if (on) color.copy(alpha = 0.2f) else PadBg)
-            .border(1.dp, if (on) color else PadBorder, RoundedCornerShape(sc.d(4))).clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) { Text(label, color = if (on) color else Ink, fontSize = sc.s(9), fontWeight = FontWeight.Bold) }
 }
 
 /** Performance pad modes, as on rekordbox: hot cue, beat loop, beat jump, roll and key shift. */
@@ -963,57 +1109,6 @@ private fun beatLabel(b: Float): String = when {
     b == 0.5f -> "½"
     b == 0.25f -> "¼"
     else -> "1/${(1f / b).toInt()}"
-}
-
-@Composable
-private fun PadColumn(sc: Sc, side: Side, d: ManualDj.Deck, acc: Color) {
-    var mode by remember { mutableStateOf(PadMode.CUE) }
-    val w = 136
-    Column(Modifier.width(sc.d(w)), verticalArrangement = Arrangement.spacedBy(sc.d(3))) {
-        Row(horizontalArrangement = Arrangement.spacedBy(sc.d(3))) {
-            PadButton(sc, "SYNC", sc.d(43), sc.d(20), if (d.synced) acc else null, acc, onTap = { ManualDj.sync(side) })
-            PadButton(
-                sc, "KEY", sc.d(43), sc.d(20), if (d.keySynced || d.keyShift != 0) Gold else null, Gold,
-                onTap = { ManualDj.toggleKeySync(side) }, onLong = { ManualDj.resetKey(side) },
-            )
-            PadButton(sc, "SLIP", sc.d(44), sc.d(20), if (d.slip) Gold else null, Gold, onTap = { ManualDj.toggleSlip(side) })
-        }
-        // Pad mode tabs.
-        Row(horizontalArrangement = Arrangement.spacedBy(sc.d(2.5))) {
-            PadMode.entries.forEach { m ->
-                Box(
-                    Modifier.size(sc.d(25.2), sc.d(14)).clip(RoundedCornerShape(sc.d(4)))
-                        .background(if (m == mode) acc else PadBg)
-                        .border(1.dp, if (m == mode) acc else PadBorder, RoundedCornerShape(sc.d(4)))
-                        .clickable { mode = m },
-                    contentAlignment = Alignment.Center,
-                ) { Text(m.label, color = if (m == mode) Bg else Dim, fontSize = sc.s(7), fontWeight = FontWeight.Bold, maxLines = 1) }
-            }
-        }
-        // 8 pads: 2 columns × 4 rows.
-        val padW = sc.d((w - 4) / 2)
-        val padH = sc.d(26)
-        Column(verticalArrangement = Arrangement.spacedBy(sc.d(3))) {
-            for (row in 0..3) {
-                Row(horizontalArrangement = Arrangement.spacedBy(sc.d(4))) {
-                    for (col in 0..1) {
-                        val i = row * 2 + col
-                        Pad(sc, side, d, mode, i, padW, padH, acc)
-                    }
-                }
-            }
-        }
-        // CDJ-style auto loop: ½ · LOOP n · ×2 (tap the middle again to exit).
-        val looping = d.loopStartMs != null && !d.rolling
-        Row(horizontalArrangement = Arrangement.spacedBy(sc.d(3))) {
-            PadButton(sc, "½", sc.d(30), sc.d(20), null, Ink, onTap = { ManualDj.scaleAutoLoop(side, 0.5f) })
-            PadButton(
-                sc, "LOOP ${beatLabel(if (looping) d.loopBeats else d.autoLoopBeats)}", sc.d(70), sc.d(20),
-                if (looping) Lime else null, Lime, onTap = { ManualDj.toggleAutoLoop(side) },
-            )
-            PadButton(sc, "×2", sc.d(30), sc.d(20), null, Ink, onTap = { ManualDj.scaleAutoLoop(side, 2f) })
-        }
-    }
 }
 
 @Composable
@@ -1095,8 +1190,7 @@ private fun PadButton(
         Modifier
             .size(width, height)
             .clip(shape)
-            .background(if (active) (lit ?: color).copy(alpha = if (pressed) 0.38f else 0.2f) else PadBg)
-            .border(1.dp, if (active) (lit ?: color) else PadBorder, shape)
+            .background(if (pressed) lerp(lit ?: color, Color.White, 0.25f) else lit ?: PadBg)
             .pointerInput(label) {
                 detectTapGestures(
                     onPress = {
@@ -1114,116 +1208,19 @@ private fun PadButton(
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                label, color = if (active) (lit ?: color) else Ink, fontSize = sc.s(if (sub != null) 9 else 10),
+                label, color = if (active) Bg else Ink, fontSize = sc.s(19),
                 fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 1,
             )
             if (sub != null) {
-                Text(sub, color = (lit ?: color).copy(alpha = 0.85f), fontSize = sc.s(6), fontWeight = FontWeight.Bold, maxLines = 1)
+                Text(
+                    sub.lowercase().replaceFirstChar { it.uppercase() }, color = if (active) Bg else Soft, fontSize = sc.s(12.5), maxLines = 1,
+                )
             }
         }
     }
 }
 
 // ------------------------------------------------------------------ mixer
-
-@Composable
-private fun Mixer(sc: Sc, st: ManualDj.State) {
-    Column(
-        Modifier
-            .width(sc.d(180))
-            .clip(RoundedCornerShape(sc.d(10)))
-            .background(PanelBg)
-            .border(1.dp, PanelBorder, RoundedCornerShape(sc.d(10)))
-            .padding(horizontal = sc.d(5), vertical = sc.d(5)),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(sc.d(4)),
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(sc.d(4))) {
-            Channel(sc, Side.A, st.a)
-            Channel(sc, Side.B, st.b)
-        }
-        // Beat FX: echo per channel, a beat length and a depth knob.
-        Row(horizontalArrangement = Arrangement.spacedBy(sc.d(3)), verticalAlignment = Alignment.CenterVertically) {
-            PadButton(sc, "ECHO A", sc.d(42), sc.d(20), if (st.a.echo) Cyan else null, Cyan, onTap = { ManualDj.toggleEcho(Side.A) })
-            val beats = listOf(0.25f, 0.5f, 0.75f, 1f)
-            val label = mapOf(0.25f to "¼", 0.5f to "½", 0.75f to "¾", 1f to "1").getValue(st.echoBeats.takeIf { it in beats } ?: 0.5f)
-            PadButton(sc, "$label BEAT", sc.d(42), sc.d(20), null, Ink, onTap = {
-                ManualDj.setEchoBeats(beats[(beats.indexOf(st.echoBeats).coerceAtLeast(0) + 1) % beats.size])
-            })
-            DepthKnob(sc, st.fxDepth)
-            PadButton(sc, "ECHO B", sc.d(42), sc.d(20), if (st.b.echo) Magenta else null, Magenta, onTap = { ManualDj.toggleEcho(Side.B) })
-        }
-        HFader(sc, sc.d(166), sc.d(24), st.crossfader, onChange = { ManualDj.setCrossfader(it) }, onReset = { ManualDj.setCrossfader(0.5f) })
-    }
-}
-
-/** Beat FX depth: drag up and down. */
-@Composable
-private fun DepthKnob(sc: Sc, value: Float) {
-    val current by rememberUpdatedState(value)
-    var dragValue by remember { mutableFloatStateOf(value) }
-    Canvas(
-        Modifier
-            .size(sc.d(20))
-            .pointerInput("depth") {
-                detectVerticalDragGestures(
-                    onDragStart = { dragValue = current },
-                    onVerticalDrag = { ch, dy ->
-                        ch.consume()
-                        dragValue = (dragValue - dy / (size.height * 4f)).coerceIn(0f, 1f)
-                        ManualDj.setFxDepth(dragValue)
-                    },
-                )
-            },
-    ) {
-        val r = size.minDimension / 2f
-        val tl = Offset(center.x - r * 0.9f, center.y - r * 0.9f)
-        val sz = Size(r * 1.8f, r * 1.8f)
-        drawArc(Color(0xFF1A1A2A), 135f, 270f, false, tl, sz, style = Stroke(r * 0.14f, cap = StrokeCap.Round))
-        drawArc(Gold, 135f, 270f * value, false, tl, sz, style = Stroke(r * 0.14f, cap = StrokeCap.Round))
-        drawCircle(Color(0xFF0C0C16), r * 0.6f, center)
-        val t = Math.toRadians((135f + 270f * value).toDouble())
-        drawLine(
-            Color.White,
-            Offset(center.x + r * 0.15f * cos(t).toFloat(), center.y + r * 0.15f * sin(t).toFloat()),
-            Offset(center.x + r * 0.55f * cos(t).toFloat(), center.y + r * 0.55f * sin(t).toFloat()),
-            r * 0.12f, cap = StrokeCap.Round,
-        )
-    }
-}
-
-@Composable
-private fun Channel(sc: Sc, side: Side, d: ManualDj.Deck) {
-    val acc = accent(side)
-    val knobs = @Composable {
-        Column(verticalArrangement = Arrangement.spacedBy(sc.d(1))) {
-            Row(horizontalArrangement = Arrangement.spacedBy(sc.d(3))) {
-                Knob(sc, d.eqHigh, "HI", acc, sc.d(24)) { ManualDj.setEq(side, 0, it) }
-                Knob(sc, d.eqMid, "MID", acc, sc.d(24)) { ManualDj.setEq(side, 1, it) }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(sc.d(3))) {
-                Knob(sc, d.eqLow, "LOW", acc, sc.d(24)) { ManualDj.setEq(side, 2, it) }
-                Knob(sc, d.filter, "CFX", acc, sc.d(24)) { ManualDj.setEq(side, 3, it) }
-            }
-        }
-    }
-    val fader = @Composable {
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(sc.d(3))) {
-            if (side == Side.B) VFader(sc, sc.d(20), sc.d(96), d.volume, capColor = Ink, center = false, onChange = { ManualDj.setVolume(side, it) }, onReset = { ManualDj.setVolume(side, 1f) })
-            Meter(sc, d.level, acc, sc.d(92))
-            if (side == Side.A) VFader(sc, sc.d(20), sc.d(96), d.volume, capColor = Ink, center = false, onChange = { ManualDj.setVolume(side, it) }, onReset = { ManualDj.setVolume(side, 1f) })
-        }
-    }
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(sc.d(3))) {
-        Row(horizontalArrangement = Arrangement.spacedBy(sc.d(3))) {
-            PadButton(sc, "INST", sc.d(38), sc.d(15), if (d.stem == 1) acc else null, acc, onTap = { ManualDj.setStem(side, 1) })
-            PadButton(sc, "VOX", sc.d(38), sc.d(15), if (d.stem == 2) acc else null, acc, onTap = { ManualDj.setStem(side, 2) })
-        }
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(sc.d(3))) {
-            if (side == Side.A) { knobs(); fader() } else { fader(); knobs() }
-        }
-    }
-}
 
 @Composable
 private fun Knob(sc: Sc, value: Float, label: String, acc: Color, knobSize: Dp? = null, onChange: (Float) -> Unit) {
@@ -1250,30 +1247,28 @@ private fun Knob(sc: Sc, value: Float, label: String, acc: Color, knobSize: Dp? 
                 },
         ) {
             val r = size.minDimension / 2f
-            val tl = Offset(center.x - r * 0.9f, center.y - r * 0.9f)
-            val sz = Size(r * 1.8f, r * 1.8f)
-            drawArc(Color(0xFF1A1A2A), 135f, 270f, false, tl, sz, style = Stroke(r * 0.1f, cap = StrokeCap.Round))
             val a = 135f + 270f * value
+            drawCircle(Color(0xFF2B2E31), r * 0.9f, center)
+            drawCircle(Color(0xFF4A4F53), r * 0.9f, center, style = Stroke(1.5f))
+            // How far the band is turned up or down from the middle.
             if (abs(value - 0.5f) > 0.01f) {
                 val start = if (value < 0.5f) a else 270f
-                drawArc(acc, start, abs(a - 270f), false, tl, sz, style = Stroke(r * 0.1f, cap = StrokeCap.Round))
+                drawArc(acc, start, abs(a - 270f), false, Offset(center.x - r * 0.9f, center.y - r * 0.9f), Size(r * 1.8f, r * 1.8f), style = Stroke(r * 0.13f, cap = StrokeCap.Round))
             }
-            drawCircle(Color(0xFF0C0C16), r * 0.66f, center)
-            drawCircle(Color(0xFF2E2E4A), r * 0.66f, center, style = Stroke(1f))
             val t = Math.toRadians(a.toDouble())
             drawLine(
-                Color.White,
-                Offset(center.x + r * 0.2f * cos(t).toFloat(), center.y + r * 0.2f * sin(t).toFloat()),
-                Offset(center.x + r * 0.58f * cos(t).toFloat(), center.y + r * 0.58f * sin(t).toFloat()),
-                r * 0.1f, cap = StrokeCap.Round,
+                acc,
+                Offset(center.x + r * 0.3f * cos(t).toFloat(), center.y + r * 0.3f * sin(t).toFloat()),
+                Offset(center.x + r * 0.72f * cos(t).toFloat(), center.y + r * 0.72f * sin(t).toFloat()),
+                r * 0.17f, cap = StrokeCap.Round,
             )
         }
-        Text(label, color = Dim, fontSize = sc.s(7), letterSpacing = sc.s(0.6))
+        Text(label, color = Soft, fontSize = sc.s(11.5), lineHeight = sc.s(13))
     }
 }
 
 @Composable
-private fun VFader(sc: Sc, width: Dp, height: Dp, value: Float, capColor: Color, center: Boolean, onChange: (Float) -> Unit, onReset: () -> Unit) {
+private fun VFader(sc: Sc, width: Dp, height: Dp, value: Float, capColor: Color, center: Boolean, fill: Color, onChange: (Float) -> Unit, onReset: () -> Unit) {
     val change by rememberUpdatedState(onChange)
     val reset by rememberUpdatedState(onReset)
     Canvas(
@@ -1281,7 +1276,7 @@ private fun VFader(sc: Sc, width: Dp, height: Dp, value: Float, capColor: Color,
             .size(width, height)
             .pointerInput(Unit) { detectTapGestures(onDoubleTap = { reset() }) }
             .pointerInput("drag") {
-                val capH = 18.dp.toPx()
+                val capH = sc.d(22).toPx()
                 fun valueAt(y: Float) = (1f - (y - capH / 2f) / (size.height - capH)).coerceIn(0f, 1f)
                 detectDragGestures(
                     onDragStart = { o -> change(valueAt(o.y)) },
@@ -1289,29 +1284,29 @@ private fun VFader(sc: Sc, width: Dp, height: Dp, value: Float, capColor: Color,
                 )
             },
     ) {
-        val capH = 18.dp.toPx()
+        val capH = sc.d(22).toPx()
         val top = capH / 2f; val bot = size.height - capH / 2f
         val cx = size.width / 2f
-        for (i in 0..10) {
-            val y = top + i * (bot - top) / 10f
-            val lw = if (i == 0 || i == 5 || i == 10) 6f else 3.5f
-            drawLine(Color(0xFF2A2A44), Offset(cx - 6f - lw, y), Offset(cx - 6f, y), 1f)
-            drawLine(Color(0xFF2A2A44), Offset(cx + 6f, y), Offset(cx + 6f + lw, y), 1f)
+        val rail = sc.d(4).toPx()
+        for (i in 0..6) {
+            val y = top + i * (bot - top) / 6f
+            val lw = sc.d(if (i == 3) 9 else 5).toPx()
+            drawLine(Color(0xFF6D7478), Offset(cx - rail * 1.6f - lw, y), Offset(cx - rail * 1.6f, y), 1.5f)
+            drawLine(Color(0xFF6D7478), Offset(cx + rail * 1.6f, y), Offset(cx + rail * 1.6f + lw, y), 1.5f)
         }
-        drawRoundRect(Color(0xFF11111C), Offset(cx - 2.5f, top), Size(5f, bot - top), androidx.compose.ui.geometry.CornerRadius(2.5f))
+        val round = androidx.compose.ui.geometry.CornerRadius(rail / 2f)
+        drawRoundRect(Color(0xFF3B4044), Offset(cx - rail / 2f, top), Size(rail, bot - top), round)
         val y = top + (1f - value) * (bot - top)
-        if (center && abs(value - 0.5f) > 0.005f) {
-            val mid = (top + bot) / 2f
-            drawRect(capColor.copy(alpha = 0.5f), Offset(cx - 1.5f, min(mid, y)), Size(3f, abs(mid - y)))
-        }
-        val cw = size.width - 4f
-        drawRoundRect(capColor, Offset(cx - cw / 2f, y - capH / 2f), Size(cw, capH), androidx.compose.ui.geometry.CornerRadius(4f))
-        drawLine(Bg, Offset(cx - cw / 2f + 3f, y), Offset(cx + cw / 2f - 3f, y), 2f)
+        val from = if (center) (top + bot) / 2f else bot
+        drawRoundRect(fill, Offset(cx - rail / 2f, min(from, y)), Size(rail, abs(from - y)), round)
+        val cw = size.width * 0.84f
+        drawRoundRect(capColor, Offset(cx - cw / 2f, y - capH / 2f), Size(cw, capH), androidx.compose.ui.geometry.CornerRadius(sc.d(3.5).toPx()))
+        for (n in -1..1) drawLine(Color(0xFF25282A), Offset(cx - cw * 0.3f, y + n * capH * 0.2f), Offset(cx + cw * 0.3f, y + n * capH * 0.2f), 2f)
     }
 }
 
 @Composable
-private fun HFader(sc: Sc, width: Dp, height: Dp, value: Float, onChange: (Float) -> Unit, onReset: () -> Unit) {
+private fun HFader(sc: Sc, width: Dp, height: Dp, value: Float, plain: Color? = null, onChange: (Float) -> Unit, onReset: () -> Unit) {
     val change by rememberUpdatedState(onChange)
     val reset by rememberUpdatedState(onReset)
     Canvas(
@@ -1319,7 +1314,7 @@ private fun HFader(sc: Sc, width: Dp, height: Dp, value: Float, onChange: (Float
             .size(width, height)
             .pointerInput(Unit) { detectTapGestures(onDoubleTap = { reset() }) }
             .pointerInput("drag") {
-                val capW = 24.dp.toPx()
+                val capW = sc.d(36).toPx()
                 fun valueAt(x: Float) = ((x - capW / 2f) / (size.width - capW)).coerceIn(0f, 1f)
                 detectDragGestures(
                     onDragStart = { o -> change(valueAt(o.x)) },
@@ -1327,38 +1322,22 @@ private fun HFader(sc: Sc, width: Dp, height: Dp, value: Float, onChange: (Float
                 )
             },
     ) {
-        val capW = 24.dp.toPx()
-        val l = capW / 2f; val r = size.width - capW / 2f
+        val capW = sc.d(36).toPx()
         val cy = size.height / 2f
-        for (i in 0..10) {
-            val x = l + i * (r - l) / 10f
-            drawLine(Color(0xFF2A2A44), Offset(x, cy + 6f), Offset(x, cy + if (i % 5 == 0) 12f else 9f), 1f)
+        val rail = sc.d(10).toPx()
+        val round = androidx.compose.ui.geometry.CornerRadius(rail / 2f)
+        val m = size.width / 2f
+        val x = capW / 2f + value * (size.width - capW)
+        if (plain != null) {
+            drawRoundRect(Color(0xFF3B4044), Offset(0f, cy - rail / 2f), Size(size.width, rail), round)
+            drawRoundRect(plain, Offset(min(m, x), cy - rail / 2f), Size(abs(x - m), rail), round)
+        } else {
+            drawRoundRect(Color(0xFF1787CC), Offset(0f, cy - rail / 2f), Size(m, rail), round)
+            drawRoundRect(Color(0xFF69B018), Offset(m, cy - rail / 2f), Size(m, rail), round)
         }
-        drawRoundRect(Color(0xFF11111C), Offset(l, cy - 2.5f), Size(r - l, 5f), androidx.compose.ui.geometry.CornerRadius(2.5f))
-        drawRoundRect(Magenta.copy(alpha = 0.55f), Offset(l, cy - 2.5f), Size(r - l, 5f), androidx.compose.ui.geometry.CornerRadius(2.5f), style = Stroke(1f))
-        val x = l + value * (r - l)
-        drawRoundRect(Color.White, Offset(x - capW / 2f, 2f), Size(capW, size.height - 4f), androidx.compose.ui.geometry.CornerRadius(4f))
-        drawLine(Bg, Offset(x, 5f), Offset(x, size.height - 5f), 2f)
-    }
-}
-
-@Composable
-private fun Meter(sc: Sc, level: Float, acc: Color, height: Dp? = null) {
-    Canvas(Modifier.size(sc.d(5), height ?: sc.d(120))) {
-        val segs = 14
-        val gap = 1.5f
-        val h = (size.height - gap * (segs - 1)) / segs
-        val lit = (level * segs).toInt()
-        for (i in 0 until segs) {
-            val y = size.height - (i + 1) * h - i * gap
-            val c = when {
-                i >= lit -> Color(0xFF161624)
-                i < segs * 0.65 -> acc
-                i < segs * 0.88 -> Magenta
-                else -> Color.White
-            }
-            drawRect(c, Offset(0f, y), Size(size.width, h))
-        }
+        val ch = min(size.height - 2f, sc.d(32).toPx())
+        drawRoundRect(Color(0xFFA3A9AD), Offset(x - capW / 2f, cy - ch / 2f), Size(capW, ch), androidx.compose.ui.geometry.CornerRadius(sc.d(4).toPx()))
+        for (n in -1..1) drawLine(Color(0xFF25282A), Offset(x + n * capW * 0.17f, cy - ch * 0.28f), Offset(x + n * capW * 0.17f, cy + ch * 0.28f), 2.5f)
     }
 }
 

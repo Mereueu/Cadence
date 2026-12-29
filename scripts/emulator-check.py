@@ -164,45 +164,75 @@ for label, apk in APKS:
     if not tap_text("DJ decks"):
         continue
     time.sleep(4)
-    for x, song in ((90, "First Light"), (770, "Second Wind")):
-        deck_tap(x, 21, 3)
-        tap_text("ALL", tries=1)
-        tap_text(song, last=True)
-        time.sleep(2)
-    time.sleep(25)  # analysis and detailed waveforms
+    new = any(n[1] == "Sync deck A" for n in nodes())     # the 1.9 layout names its buttons
+    if new:
+        tap_first("Songs"); tap_first("All songs")
+        shot(f"{label}-3a-songs")
+        for side, song in (("A", "First Light"), ("B", "Second Wind")):
+            ns = nodes()
+            row = [n for n in ns if n[0].startswith(song)]
+            keys = [n for n in ns if n[1] == f"Load on deck {side}"]
+            if not row or not keys:
+                say(f"  could not find {song} in the song list")
+                break
+            # The deck's own title may show the song too: take the one next to a load button.
+            k = min(keys, key=lambda k: min(abs(k[3] - r[3]) for r in row))
+            tap(k[2], k[3], 3)
+        time.sleep(25)
+        for panel in ("Hot cues", "Loops", "FX", "Songs"):
+            tap_first(panel); shot(f"{label}-3b-{panel.lower().replace(' ', '-')}")
+        tap_first("Songs")
+    else:
+        for x, song in ((90, "First Light"), (770, "Second Wind")):
+            deck_tap(x, 21, 3)
+            tap_text(song, last=True)
+            time.sleep(2)
+        time.sleep(25)  # analysis and detailed waveforms
     shot(f"{label}-3-decks-loaded")
     if not alive("loading decks"):
         continue
-    play = sorted((n[2], n[3]) for n in nodes() if n[1].lower().startswith("play"))
+    # Look the buttons up now: once the waveforms move, the screen can't be read any more.
+    ns = nodes()
+    play = sorted((n[2], n[3]) for n in ns if n[1].lower().startswith("play"))
     if len(play) < 2:
         say("  could not find the PLAY buttons")
         continue
+    at = {n[1]: (n[2], n[3]) for n in ns if n[1]}
+    sync_b = at.get("Sync deck B") or deck_xy(533, 201)
+    loop_b = at.get("Loop on deck B") or deck_xy(580, 357)
+    fader = ((374, 284), (422, 284)) if new else ((352, 350), (422, 350))
+    strokes = (((165, 180), (245, 180), 500), ((245, 180), (165, 180), 400)) if new else (((92, 225), (142, 225), 500), ((142, 225), (92, 225), 400))
+    swipe = lambda a, b, ms: sh("shell", "input", "swipe", *[str(int(v)) for v in (*deck_xy(*a), *deck_xy(*b))], str(ms))
     tap(*play[0]); tap(*play[-1])
-    x0, y0 = deck_xy(352, 350); x1, _ = deck_xy(422, 350)
-    sh("shell", "input", "swipe", *map(str, map(int, (x0, y0, x1, y0, 600))))
+    swipe(*fader, 600)
     time.sleep(1)
-    deck_tap(533, 201, 5)           # SYNC on B
+    tap(*sync_b, 5)
     shot(f"{label}-4-playing")
     measure("both decks playing")
     alive("playing")
-    deck_tap(580, 357, 3)           # 4-beat loop on B
+    tap(*loop_b, 3)                 # 4-beat loop on B
     shot(f"{label}-5-looping")
     measure("deck B looping", 12)
     shot(f"{label}-6-still-looping")
-    deck_tap(580, 357, 2)
+    tap(*loop_b, 2)
     alive("looping")
-    # Scratch deck A: hold, pull back, let go. The deck must carry on by itself afterwards.
-    for (sx, sy), (ex, ey), ms in (((92, 225), (142, 225), 500), ((142, 225), (92, 225), 400)):
-        sh("shell", "input", "swipe", *[str(int(v)) for v in (*deck_xy(sx, sy), *deck_xy(ex, ey))], str(ms))
-    shot(f"{label}-6b-scratched")
-    time.sleep(3)
+    # Scratch deck A three times: push, pull back, let go. It must carry on by itself afterwards.
+    for n in range(3):
+        for a, b, ms in strokes:
+            swipe(a, b, ms)
+        if n == 0:
+            shot(f"{label}-6b-scratched")
+        time.sleep(3)
     for l in sh("logcat", "-d", "-v", "brief", "CadenceDj:I", "*:S").splitlines():
         if "scratch" in l:
             say("  " + l.split("): ", 1)[-1])
     alive("scratching")
     tap(*play[0]); tap(*play[-1], 2)   # pause both
     measure("both decks paused", 10)
-    deck_tap(21, 21, 3)             # close the decks
+    if new:
+        tap_first("Close decks"); time.sleep(2)
+    else:
+        deck_tap(21, 21, 3)
     shot(f"{label}-7-after-decks")
     open_menu(); tap_text("Auto DJ"); time.sleep(2)
     shot(f"{label}-8-auto-dj")
