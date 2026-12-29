@@ -671,7 +671,7 @@ private fun SongPanel(sc: Sc, vm: MusicViewModel, st: ManualDj.State, analyses: 
         if (songs.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
                 Text(
-                    if (list == SongList.MATCHES) "No matches yet. Songs show up here once Cadence has analysed them." else "Nothing here yet.",
+                    if (list == SongList.MATCHES) "Nothing that fits well yet. Look under All songs; Cadence gets to know more songs as you play them." else "Nothing here yet.",
                     color = Soft, fontSize = sc.s(14),
                 )
             }
@@ -798,7 +798,6 @@ private fun DrawScope.drawScrollingWave(
         if (x0 < w) drawRect(Color.White.copy(alpha = 0.05f), Offset(x0, 0f), Size(w - x0, h))
     }
     // Waveform: lows in the middle, mids around them, highs on the outside.
-    val clean = mode == WaveMode.CLEAN
     if (wave != null) renderer.draw(this, wave, positionMs, windowMs, mode.colors)
     // Loop region, tinted over the waveform.
     val ls = d.loopStartMs; val le = d.loopEndMs
@@ -821,12 +820,12 @@ private fun DrawScope.drawScrollingWave(
             val phrase = beatInBar == 0L && ((barIndex % 8) + 8) % 8 == 0L
             val len = when {
                 phrase -> h
-                beatInBar == 0L -> h * 0.22f
-                else -> h * 0.1f
+                beatInBar == 0L -> h * 0.3f
+                else -> h * 0.14f
             }
             val c = when {
                 phrase -> Color.White.copy(alpha = 0.55f)
-                beatInBar == 0L -> if (clean) Color.White.copy(alpha = 0.6f) else Red.copy(alpha = 0.85f)
+                beatInBar == 0L -> Color.White.copy(alpha = 0.75f)
                 else -> Color.White.copy(alpha = 0.3f)
             }
             drawLine(c, Offset(x, 0f), Offset(x, len), 1f)

@@ -87,7 +87,18 @@ fun GlowHome(vm: MusicViewModel) {
                 ) { Icon(LineIcons.Sliders, "Menu and settings", tint = Color.White, modifier = Modifier.size(22.dp)) }
             }
         }
-        items(ui.home.filter { it.visible }, key = { it.type.name }) { w ->
+        // A widget with nothing in it yet takes no room.
+        val shown = ui.home.filter { w ->
+            w.visible && when (w.type) {
+                WidgetType.NOW_PLAYING -> mix.first.isNotEmpty()
+                WidgetType.RECENT -> recent.any { it in library.byId }
+                WidgetType.FAVORITES -> favorites.any { it in library.byId }
+                WidgetType.MOST_PLAYED -> playCounts.keys.any { it in library.byId }
+                WidgetType.NEW_ALBUMS -> library.albums.isNotEmpty()
+                else -> true
+            }
+        }
+        items(shown, key = { it.type.name }) { w ->
             when (w.type) {
                 WidgetType.NOW_PLAYING -> if (mix.first.isNotEmpty()) {
                     val cover = mix.first.firstOrNull { it.id != current?.id } ?: mix.first.first()
@@ -208,7 +219,7 @@ private fun Heading(text: String, onSeeAll: (() -> Unit)?) {
 
 @Composable
 private fun Cover(art: ArtRequest?, title: String, subtitle: String, side: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
-    Column(Modifier.width(side).clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick)) {
+    Column(Modifier.width(side).clickable(interactionSource = null, indication = null, onClick = onClick)) {
         ArtImage(art, Modifier.size(side), RoundedCornerShape(18.dp), iconSize = 34.dp)
         Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Glow.Quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)

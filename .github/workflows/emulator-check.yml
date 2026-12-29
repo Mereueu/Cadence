@@ -33,7 +33,7 @@ jobs:
             gh release download "build-$n" --pattern '*.apk' --output "apks/build$n.apk"
           done
           ls -la apks
-          sudo apt-get install -y -q imagemagick > /dev/null
+          sudo apt-get install -y -q imagemagick ffmpeg > /dev/null
 
       - name: Allow hardware acceleration
         run: |

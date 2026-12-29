@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import com.cadence.player.ui.theme.UiStyle
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -391,7 +392,8 @@ private fun MainScaffold(vm: MusicViewModel, openPlayerRequest: MutableStateFlow
         val barHeight = GLOW_TABS + if (mini) GLOW_MINI else 0.dp
         SharedTransitionLayout(Modifier.fillMaxSize()) {
         androidx.compose.runtime.CompositionLocalProvider(com.cadence.player.ui.glow.LocalCoverMotion provides if (glow) this else null) {
-        Box(Modifier.fillMaxSize()) {
+        // Under the full-screen decks or visualizer this page is out of sight, so screen readers skip it too.
+        Box(Modifier.fillMaxSize().then(if (showDecks || showVisualizer) Modifier.clearAndSetSemantics { } else Modifier)) {
             Column(Modifier.fillMaxSize()) {
                 val stateHolder = rememberSaveableStateHolder()
                 Box(Modifier.weight(1f)) {

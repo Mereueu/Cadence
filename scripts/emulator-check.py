@@ -133,12 +133,22 @@ def alive(step):
     return ok
 
 
+COVERS = {
+    "First Light": ("#1B2F55", "#FF8A5C", "circle 340,250 340,100"),
+    "Second Wind": ("#DCE7DD", "#2F6B4F", "ellipse 300,340 130,250 0,360"),
+    "Half Step": ("#8E2F3C", "#F5C46B", "circle 200,300 200,180 circle 430,380 430,250"),
+}
 size = list(map(int, re.findall(r"(\d+)x(\d+)", sh("shell", "wm", "size"))[-1]))
 os.makedirs(OUT, exist_ok=True)
 sh("shell", "mkdir", "-p", "/sdcard/Music")
 for name, bpm, hz in (("First Light", 124, 220.0), ("Second Wind", 128, 246.9), ("Half Step", 64, 220.0)):
     track(f"/tmp/{name}.wav", bpm, hz)
-    sh("push", f"/tmp/{name}.wav", "/sdcard/Music/", check=True)
+    # As MP3 with a cover, like real music: screens take their colours from it.
+    back, front, shape = COVERS[name]
+    subprocess.run(["convert", "-size", "600x600", f"xc:{back}", "-fill", front, "-draw", shape, f"/tmp/{name}.jpg"], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", f"/tmp/{name}.wav", "-i", f"/tmp/{name}.jpg", "-map", "0", "-map", "1", "-b:a", "192k", "-id3v2_version", "3",
+                    "-metadata", f"title={name}", "-metadata", "artist=Test artist", "-metadata", f"album={name} album", "-disposition:v", "attached_pic", f"/tmp/{name}.mp3"], check=True)
+    sh("push", f"/tmp/{name}.mp3", "/sdcard/Music/", check=True)
 sh("shell", "content", "call", "--uri", "content://media", "--method", "scan_volume", "--arg", "external_primary")
 time.sleep(5)
 sh("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")
@@ -181,6 +191,7 @@ for label, apk in APKS:
         time.sleep(25)
         for panel in ("Hot cues", "Loops", "FX", "Songs"):
             tap_first(panel); shot(f"{label}-3b-{panel.lower().replace(' ', '-')}")
+        tap_first("All songs"); shot(f"{label}-3c-all-songs")
         tap_first("Songs")
     else:
         for x, song in ((90, "First Light"), (770, "Second Wind")):
@@ -193,7 +204,8 @@ for label, apk in APKS:
         continue
     # Look the buttons up now: once the waveforms move, the screen can't be read any more.
     ns = nodes()
-    play = sorted((n[2], n[3]) for n in ns if n[1].lower().startswith("play"))
+    names = [f"Play or pause deck {x}" for x in "AB"] if new else ["Play or pause"]
+    play = sorted((n[2], n[3]) for n in ns if n[1] in names)
     if len(play) < 2:
         say("  could not find the PLAY buttons")
         continue

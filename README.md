@@ -3,7 +3,7 @@
 An offline music player and DJ app for Android, built with Jetpack Compose and Media3.
 Your music never leaves your phone. The app has no ads, no account and no tracking.
 
-**Current version: 1.8.1**
+**Current version: 1.9.0**
 
 ---
 
@@ -24,7 +24,8 @@ Your music never leaves your phone. The app has no ads, no account and no tracki
 
 ## Music player
 - **Library:** songs, albums, artists, genres and a folder tree, with sorting and a fast-scroll thumb.
-- **Now playing:** a modular player screen (see [Make it yours](#make-it-yours)), precise seek bar, song info, and favourites.
+- **Afterglow look:** the album cover glows softly behind every screen, five labelled tabs (Home, Library, Player, DJ, Search), and a mini player whose cover grows into the full player.
+- **Now playing:** the song's own waveform is the seek bar, with BPM and key. Swipe the player down to close it. You can also build your own player screen (see [Make it yours](#make-it-yours)).
 - **Equalizer:** a 5+ band EQ with a live curve, 12 presets, bass boost, surround (virtualizer) and loudness.
 - **Playlists:** create, rename, delete and drag to reorder; add songs with a searchable picker; save the queue as a playlist.
 - **Smart lists:** Favorites, Recently added, Recently played, Most played and Not played.
@@ -38,19 +39,21 @@ Your music never leaves your phone. The app has no ads, no account and no tracki
 - **Formats:** plays MP3, AAC/M4A, **FLAC**, **WAV**, OGG, Opus, AIFF and more. It also handles "Open with" from file managers.
 
 ## DJ decks
-A full-screen, landscape two-deck setup in a **Neon Club** style, laid out like a rekordbox performance screen. Open it from **More → DJ decks**.
+A full-screen, landscape two-deck setup: moving waveforms across the top, a **blue deck A** and a **green deck B** with big metal platters, and large PLAY, CUE and SYNC keys. Open it from the **DJ** tab or **DJ decks** on Home.
+
+Tabs along the bottom open the rest without hiding the waveforms, the keys or the crossfader.
 
 | Section | What you get |
 |---|---|
-| Deck info | Title and artist (tap to load), tempo with pitch %, **key in its Camelot colour** with a dot showing how well it mixes with the other deck, a **phrase countdown** (e.g. "DROP 7.3" bars.beats to the next drop), and remaining time that flashes red in the last 30 seconds |
-| Waveforms | Two large waveforms drawn like the Auto DJ screen (lows in the middle, mids and highs outside, 8-bar phrase lines), stacked on the same time scale with a **phase meter** between them so you can see the beats line up. **CLEAN** white or rekordbox-style **3-band colours** (blue lows, orange mids, white highs), hot-cue flags, loop region and memory cue. **Pinch to zoom**, double-tap to reset, drag to nudge (playing) or scrub (paused). Drawn from 100 slices a second, so single kicks and hats stay sharp when zoomed in. Above and below, a phrase-coloured overview of the whole track; tap it to jump |
-| Decks | Jog wheels with spinning artwork, a position ring with loop arc and cue marker that flashes red near the end. Turn a jog while playing to nudge, while paused to scrub. Play, CUE (CDJ-style), pitch fader (±4 / 8 / 16 %) and SYNC (tempo + beat phase). A synced deck **stays locked** to the other one until you touch its jog, waveform or pitch, and SYNC also matches half and double tempo (e.g. 87 with 174 BPM) |
-| Scratching | With **VINYL** on, the platter behaves like a record: touch it and the sound stops, move it and the song plays forwards or backwards at the speed of your hand, let go and it spins back up. A hard flick back gives a **backspin**. The rim still nudges. With **slip** on, letting go returns to where the song would have been. Scratches go through the deck's EQ, filter, echo and faders |
-| Performance pads | 8 pads per deck with five modes: **Hot Cue** (A–H, saved per song; set automatically and labelled by phrase: START, BUILD, DROP, BREAK, OUTRO), **Beat Loop** (¼ to 32 beats), **Beat Jump** (±1, 4, 16, 32), **Roll** (1/16 to 8, with slip) and **Key Shift** (−3 to +3, original, match) |
-| Loops | **Seamless, sample-accurate loops** that stay on the beat of a synced deck: no gap on repeat and no drift. CDJ-style auto loop (½ · LOOP n · ×2). Without slip, leaving a loop plays on from where you are; with slip, it jumps to where the track would have been |
-| Modern features | **Key sync** (press again for the original key), **slip mode**, **quantize**, a **smart crossfader** (swaps bass and filters the outgoing deck) and a **cut** curve for scratch-style mixing |
-| Mixer | 3-band EQ with full kill, filter (low-pass ↔ high-pass), channel faders, level meters, quick **INST / VOX** stems (an approximation based on stereo placement and frequency, not AI separation), and **Beat FX** echo per channel with beat length (¼ to 1) and depth |
-| Loading | Tap a deck's title. **MATCHES** suggests songs whose key and tempo fit the other deck |
+| Deck info | Title and artist (tap to choose a song), a **phrase countdown** (e.g. "DROP 7.3" bars.beats to the next drop), the **key** (red when it clashes with the other deck) and the time left, flashing red in the last 30 seconds |
+| Waveforms | Both songs on the same time scale, bass inside and treble outside, with a **gauge** between them showing how the beats line up. Three colour schemes. Drawn from 100 slices a second, so single kicks and hats stay sharp. **Pinch to zoom**, double-tap to reset, drag to nudge (playing) or scrub (paused). Below, the whole song with its phrases in colour; tap it to jump |
+| Platters | With **VINYL** on, the platter behaves like a record: touch it and the sound stops, move it and the song plays forwards or backwards at the speed of your hand, let go and it spins back up. A hard flick back gives a **backspin**. The rim nudges. With **slip** on, letting go returns to where the song would have been. Scratches go through the deck's EQ, filter, echo and faders |
+| Deck controls | 3-band EQ with full kill, tempo fader (±4 / 8 / 16 %), volume, PLAY, CUE (CDJ-style), quantize and SYNC (tempo and beat). A synced deck **stays locked** to the other until you touch its platter, waveform or tempo. SYNC also matches half and double tempo (87 with 174 BPM) |
+| Loops | **Seamless, sample-accurate loops** that stay on the beat of a synced deck: no gap on repeat and no drift. Always on screen: ½ · loop · ×2 |
+| Songs tab | **Good matches** for the song that is playing (by key and tempo), all songs, favorites and recently added, each with BPM, key and **A / B** buttons to load it. Plus search |
+| Hot cues, Loops, Rolls, Jump, Key | 8 big pads per deck: hot cues A–H (saved per song; placed and named automatically: START, BUILD, DROP, BREAK, OUTRO), loops from ¼ to 32 beats, rolls from 1/16, beat jump ±1 to 32, and key shift −3 to +3 or matched to the other deck (press again for the original key) |
+| FX tab | Beat-synced **echo** with length and depth, **filter**, **slip**, and quick vocals-only / music-only (an approximation based on stereo placement and frequency, not AI separation) |
+| Crossfader | **Smart fade** swaps bass and filters the outgoing deck; **Fast cut** opens at once, for scratching |
 
 When you leave the decks, a song playing on deck B moves to the main player without a gap.
 
@@ -93,7 +96,7 @@ One tap changes the queue, the screen layout and how playback behaves. Tap the m
 - **Ready-made layouts:** Standard, Headphones, Home listening and Driving.
 - **Tab bar:** choose which tabs show and their order.
 - **Gestures:** assign swipes, double-tap and long-press on the player.
-- **Button styles:** Minimal, Neon, Solid, Glass and Hi-Fi. Each restyles the play button, controls, seek bar, tab bar and artwork; Hi-Fi adds hardware keys, amber LEDs and an LCD title.
+- **Looks:** Afterglow is the standard look. The classic styles Minimal, Neon, Solid, Glass and Hi-Fi are under **Themes & layout**, with the compact icon tab bar. Each restyles the play button, controls, seek bar, tab bar and artwork; Hi-Fi adds hardware keys, amber LEDs and an LCD title.
 - **Themes:**
   - **AMOLED black** or dark grey background.
   - **Dynamic accent colour:** a fixed colour, from the album art, or from your wallpaper (Android 12+).
