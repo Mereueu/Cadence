@@ -107,9 +107,9 @@ class OutputTap : BaseAudioProcessor() {
 
     companion object {
         /** Media3 1.4.1 has no public way to its output; the field is kept by name in proguard-rules.pro. */
-        private val field = runCatching { DefaultAudioSink::class.java.getDeclaredField("audioTrack").apply { isAccessible = true } }.getOrNull()
-        val available: Boolean get() = field != null
-        private fun trackOf(sink: DefaultAudioSink?): AudioTrack? = if (sink == null) null else runCatching { field?.get(sink) as? AudioTrack }.getOrNull()
+        private val trackField = runCatching { DefaultAudioSink::class.java.getDeclaredField("audioTrack").apply { isAccessible = true } }.getOrNull()
+        val available: Boolean get() = trackField != null
+        private fun trackOf(sink: DefaultAudioSink?): AudioTrack? = if (sink == null) null else runCatching { trackField?.get(sink) as? AudioTrack }.getOrNull()
     }
 }
 
