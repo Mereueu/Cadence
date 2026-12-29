@@ -204,6 +204,16 @@ fun SongMenuSheet(vm: MusicViewModel, song: Song, context: PlaylistContext?, onD
                 closeThen { actions.showMessage("Removed from playlist") }
             })
         }
+        if (vm.currentSong.collectAsStateWithLifecycle().value?.id == song.id) {
+            SheetAction(com.cadence.player.ui.theme.LineIcons.Lyrics, "Lyrics", {
+                closeThen { actions.navigate(Route.Lyrics) }
+            })
+        }
+        if (song.id > 0) {
+            SheetAction(com.cadence.player.ui.theme.LineIcons.Edit, "Edit song info", {
+                closeThen { actions.navigate(Route.EditSong(song.id)) }
+            })
+        }
         SheetAction(Icons.Rounded.Album, "Go to album", {
             closeThen { actions.navigate(Route.AlbumDetail(song.albumId)) }
         })

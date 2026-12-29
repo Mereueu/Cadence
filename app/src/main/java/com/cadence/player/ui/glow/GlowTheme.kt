@@ -104,7 +104,10 @@ fun GlowBackdrop(art: ArtRequest?, scrim: Brush, modifier: Modifier = Modifier, 
 
 private const val N = 48
 
-private fun soften(source: Bitmap): ImageBitmap {
+private fun soften(source: Bitmap): ImageBitmap = softenCover(source).asImageBitmap()
+
+/** The cover as a soft blur of its colours, a few dozen pixels wide. */
+internal fun softenCover(source: Bitmap): Bitmap {
     val small = Bitmap.createScaledBitmap(source, N, N, true).copy(Bitmap.Config.ARGB_8888, true)
     val px = IntArray(N * N)
     small.getPixels(px, 0, N, 0, 0, N, N)
@@ -121,7 +124,7 @@ private fun soften(source: Bitmap): ImageBitmap {
         px[i] = (0xFF shl 24) or ((r * 255).toInt() shl 16) or ((g * 255).toInt() shl 8) or (b * 255).toInt()
     }
     small.setPixels(px, 0, N, 0, 0, N, N)
-    return small.asImageBitmap()
+    return small
 }
 
 /** One box-blur pass along rows ([step] 1) or columns ([step] N). */

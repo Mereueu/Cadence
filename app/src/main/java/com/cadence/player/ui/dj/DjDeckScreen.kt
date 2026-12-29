@@ -107,7 +107,9 @@ import com.cadence.player.playback.DjMath
 import com.cadence.player.playback.ManualDj
 import com.cadence.player.playback.ManualDj.Side
 import com.cadence.player.ui.components.ArtImage
-import com.cadence.player.ui.theme.LineIcons
+import com.cadence.player.ui.visualizer.SmallMilk
+import com.cadence.player.ui.visualizer.SmallMilkView
+import com.cadence.player.ui.visualizer.rememberSmallMilk
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -137,6 +139,7 @@ private val Lime = Green
 private val Gold = Color(0xFFF0B95A)
 private val Amber = Color(0xFFD9A441)
 private val Red = Color(0xFFFF5A5F)
+private val RecordRed = Color(0xFFD9303A)
 private val Sans = FontFamily(Font(R.font.barlow_medium, FontWeight.Medium), Font(R.font.barlow_semibold, FontWeight.SemiBold), Font(R.font.barlow_bold, FontWeight.Bold))
 
 /** Eight hot-cue colours (A–H). */
@@ -261,6 +264,7 @@ fun DjDeckScreen(vm: MusicViewModel, onClose: () -> Unit) {
             else clockB.frame(now, ManualDj.positionMs(Side.B), s.b.playing, s.b.speed)
         }
     }
+    val milk = rememberSmallMilk()
     var searchFor by remember { mutableStateOf<Side?>(null) }
     var waveMode by remember { mutableStateOf(WaveMode.COLOUR) }
     var panel by remember { mutableStateOf<Panel?>(null) }
@@ -325,7 +329,7 @@ fun DjDeckScreen(vm: MusicViewModel, onClose: () -> Unit) {
                 if (panel == null) {
                     Row(Modifier.fillMaxWidth().height(sc.d(174)), horizontalArrangement = Arrangement.SpaceBetween) {
                         DeckZone(sc, Side.A, st.a, aA, st.pitchRange, vm, clockA)
-                        Middle(sc, st, aA, aB, clockA, clockB)
+                        Middle(sc, st, aA, aB, clockA, clockB, milk)
                         DeckZone(sc, Side.B, st.b, aB, st.pitchRange, vm, clockB)
                     }
                     Spacer(Modifier.height(sc.d(4)))
@@ -348,8 +352,9 @@ fun DjDeckScreen(vm: MusicViewModel, onClose: () -> Unit) {
                         ) { Text(p.label, color = if (on) Bg else Soft, fontSize = sc.s(13.5), maxLines = 1) }
                     }
                     Spacer(Modifier.weight(1f))
+                    RecordKey(sc, st.recordingSec)
                     if (panel != null) {
-                        HFader(sc, sc.d(250), sc.d(34), st.crossfader, onChange = { ManualDj.setCrossfader(it) }, onReset = { ManualDj.setCrossfader(0.5f) })
+                        HFader(sc, sc.d(220), sc.d(34), st.crossfader, onChange = { ManualDj.setCrossfader(it) }, onReset = { ManualDj.setCrossfader(0.5f) })
                         Spacer(Modifier.width(sc.d(8)))
                     } else {
                         TextKey(sc, "Waves: ${waveMode.label}") { waveMode = WaveMode.entries[(waveMode.ordinal + 1) % WaveMode.entries.size] }
@@ -377,6 +382,22 @@ fun DjDeckScreen(vm: MusicViewModel, onClose: () -> Unit) {
 
     searchFor?.let { side ->
         LoadSheet(vm, side, st, analyses, onDismiss = { searchFor = null })
+    }
+}
+
+/** Records the mix. While it runs, the key shows how long the recording is. */
+@Composable
+private fun RecordKey(sc: Sc, seconds: Int?) {
+    val on = seconds != null
+    Row(
+        Modifier.height(sc.d(28)).clip(RoundedCornerShape(sc.d(14))).background(if (on) RecordRed else Key)
+            .semantics { contentDescription = if (on) "Stop recording and save the mix" else "Record the mix" }
+            .clickable { ManualDj.toggleRecording() }.padding(horizontal = sc.d(11)),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(sc.d(6)),
+    ) {
+        Box(Modifier.size(sc.d(10)).clip(if (on) RoundedCornerShape(sc.d(2)) else CircleShape).background(if (on) Color.White else RecordRed))
+        Text(if (seconds == null) "REC" else formatClock(seconds * 1000L), color = if (on) Color.White else Ink, fontWeight = FontWeight.Bold, fontSize = sc.s(13), maxLines = 1)
     }
 }
 
@@ -494,12 +515,22 @@ private fun DeckZone(sc: Sc, side: Side, d: ManualDj.Deck, a: TrackAnalysis?, pi
     }
 }
 
-/** Between the decks: a small light show on the beat, how the crossfader behaves, and the crossfader. */
+/** Between the decks: the MilkDrop visuals, how the crossfader behaves, and the crossfader. */
 @Composable
-private fun Middle(sc: Sc, st: ManualDj.State, aA: TrackAnalysis?, aB: TrackAnalysis?, clockA: PlayheadClock, clockB: PlayheadClock) {
+private fun Middle(sc: Sc, st: ManualDj.State, aA: TrackAnalysis?, aB: TrackAnalysis?, clockA: PlayheadClock, clockB: PlayheadClock, milk: SmallMilk) {
     Column(Modifier.width(sc.d(132)).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
-        val showA = st.a.level >= st.b.level
-        Canvas(Modifier.fillMaxWidth().height(sc.d(66)).clip(RoundedCornerShape(sc.d(4))).background(Color(0xFF0B0720))) {
+        SmallMilkView(milk, Modifier.fillMaxWidth().height(sc.d(66)).clip(RoundedCornerShape(sc.d(4)))) { Sunset(st, aA, aB, clockA, clockB) }
+        OutlineKey(sc, "Smart fade", st.smartFader, Color(0xFF6CD8E8)) { ManualDj.toggleSmartFader() }
+        OutlineKey(sc, "Fast cut", st.sharpCurve, Color(0xFFA48BE8)) { ManualDj.setSharpCurve(!st.sharpCurve) }
+        HFader(sc, sc.d(132), sc.d(38), st.crossfader, onChange = { ManualDj.setCrossfader(it) }, onReset = { ManualDj.setCrossfader(0.5f) })
+    }
+}
+
+/** A simple drawing on the beat, for phones that can't show MilkDrop. */
+@Composable
+private fun Sunset(st: ManualDj.State, aA: TrackAnalysis?, aB: TrackAnalysis?, clockA: PlayheadClock, clockB: PlayheadClock) {
+    val showA = st.a.level >= st.b.level
+    Canvas(Modifier.fillMaxSize().background(Color(0xFF0B0720))) {
             val clock = if (showA) clockA else clockB
             val an = if (showA) aA else aB
             val on = if (showA) st.a.level else st.b.level
@@ -518,10 +549,6 @@ private fun Middle(sc: Sc, st: ManualDj.State, aA: TrackAnalysis?, aB: TrackAnal
                 drawLine(line, Offset(0f, y), Offset(size.width, y), 1.5f)
             }
         }
-        OutlineKey(sc, "Smart fade", st.smartFader, Color(0xFF6CD8E8)) { ManualDj.toggleSmartFader() }
-        OutlineKey(sc, "Fast cut", st.sharpCurve, Color(0xFFA48BE8)) { ManualDj.setSharpCurve(!st.sharpCurve) }
-        HFader(sc, sc.d(132), sc.d(38), st.crossfader, onChange = { ManualDj.setCrossfader(it) }, onReset = { ManualDj.setCrossfader(0.5f) })
-    }
 }
 
 @Composable

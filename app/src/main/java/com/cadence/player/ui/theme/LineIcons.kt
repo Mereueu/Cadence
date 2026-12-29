@@ -73,6 +73,8 @@ object LineIcons {
     val Play = line("Play", "M8 5v14l11-7z")
     val Pause = line("Pause", "M9 5v14", "M15 5v14", stroke = 1.6f)
     val Stop = line("Stop", "M7 6h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z")
+    val Lyrics = line("Lyrics", "M4 5h16M4 10h10M4 15h13M4 20h7", stroke = 1.8f)
+    val Record = line("Record", "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0", "M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0")
     val Down = line("Down", "M6 9l6 6 6-6", stroke = 2f)
     val Sliders = line("Sliders", "M4 7h9M19 7h1M4 17h1M11 17h9", "M13.4 7a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0 -5.2 0", "M5.4 17a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0 -5.2 0", stroke = 1.8f)
     val PlayFilled = line("PlayFilled", "M8 5v14l11-7z", stroke = 1f, filled = true)

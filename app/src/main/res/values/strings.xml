@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Cadence</string>
+    <string name="widget_name">Cadence player</string>
+    <string name="widget_description">The song that is playing, with controls</string>
 </resources>

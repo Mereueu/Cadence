@@ -46,6 +46,10 @@ sealed interface Route {
     data object Settings : Route
     data object Dj : Route
     data object Themes : Route
+    /** Lyrics of the song that is playing. */
+    data object Lyrics : Route
+    data object Mixes : Route
+    data class EditSong(val id: Long) : Route
 }
 
 class Navigator(private val home: Tab = Tab.PLAYLISTS) {

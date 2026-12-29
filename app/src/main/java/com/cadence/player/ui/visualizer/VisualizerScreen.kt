@@ -454,3 +454,98 @@ private fun PresetList(
         }
     }
 }
+
+/**
+ * The same MilkDrop visuals in a small window, for between the DJ decks. It keeps running while the
+ * decks are open, follows the visualizer's own settings (favourites only, how often to change), and
+ * hears both decks.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+class SmallMilk(context: Context) {
+    private val prefs = MilkPrefs(context)
+    private var names by mutableStateOf<List<String>>(emptyList())
+    var current by mutableStateOf<String?>(null)
+        private set
+    /** False when this phone can't draw them; something simpler is shown instead. */
+    var works by mutableStateOf(true)
+        private set
+    var on by mutableStateOf(true)
+        private set
+
+    internal val view: WebView? = runCatching {
+        WebView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setBackgroundColor(AndroidColor.BLACK)
+            settings.javaScriptEnabled = true
+            settings.allowFileAccess = true
+            addJavascriptInterface(
+                MilkBridge(qualityOf = { 0.6f }, readyCb = { names = it; change(0f) }, presetCb = { current = it }, errorCb = { works = false }),
+                "CadenceMilk",
+            )
+            loadUrl("file:///android_asset/milkdrop/index.html")
+        }
+    }.getOrNull()
+
+    init {
+        if (view == null) works = false
+    }
+
+    /** Moves on to another visual. */
+    fun change(blend: Float = 2f) {
+        val liked = prefs.favorites
+        val pool = (if (prefs.favoritesOnly && liked.isNotEmpty()) names.filter { it in liked } else names).filter { it != current }
+        if (pool.isNotEmpty()) view?.evaluateJavascript("window.cadence && window.cadence.load(${jsString(pool.random())}, $blend)", null)
+    }
+
+    val changeEverySeconds: Int get() = prefs.cycleSeconds
+
+    fun toggle() {
+        on = !on
+        if (on) view?.onResume() else view?.onPause()
+    }
+
+    fun release() {
+        view?.let {
+            (it.parent as? ViewGroup)?.removeView(it)
+            it.stopLoading()
+            it.loadUrl("about:blank")
+            it.destroy()
+        }
+    }
+}
+
+/** Creates the small visuals for as long as the calling screen is open. */
+@Composable
+fun rememberSmallMilk(): SmallMilk {
+    val context = LocalContext.current
+    val milk = remember { SmallMilk(context) }
+    DisposableEffect(milk) {
+        LiveAudio.enabled = true
+        onDispose {
+            LiveAudio.enabled = false
+            milk.release()
+        }
+    }
+    LaunchedEffect(milk.current, milk.on) {
+        if (milk.on && milk.current != null && milk.changeEverySeconds > 0) {
+            delay(milk.changeEverySeconds * 1000L)
+            milk.change()
+        }
+    }
+    return milk
+}
+
+/** Tap for another visual, hold to switch them off or on. */
+@Composable
+fun SmallMilkView(milk: SmallMilk, modifier: Modifier, fallback: @Composable () -> Unit) {
+    Box(modifier.background(Color.Black)) {
+        val web = milk.view
+        if (!milk.works || web == null) fallback()
+        else if (milk.on) AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { web.also { (it.parent as? ViewGroup)?.removeView(it) } },
+        )
+        else Text("Visuals off", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp, modifier = Modifier.align(Alignment.Center))
+        Box(Modifier.fillMaxSize().pointerInput(milk) { detectTapGestures(onTap = { if (milk.on) milk.change() else milk.toggle() }, onLongPress = { milk.toggle() }) })
+    }
+}

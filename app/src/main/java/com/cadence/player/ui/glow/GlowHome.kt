@@ -245,6 +245,7 @@ fun GlowLibrary(vm: MusicViewModel) {
     val favorites by vm.favorites.collectAsStateWithLifecycle()
     val playlists by vm.playlists.collectAsStateWithLifecycle()
     val state by vm.player.state.collectAsStateWithLifecycle()
+    val mixes by com.cadence.player.data.MixStore.mixes.collectAsStateWithLifecycle()
     fun count(n: Int, one: String, many: String) = if (n == 1) "1 $one" else "$n $many"
     val rows = listOf(
         Entry(LineIcons.NowPlaying, "All songs", songCount(library.songs.size)) { actions.navigate(Route.SmartDetail(SmartList.ALL_SONGS)) },
@@ -255,6 +256,7 @@ fun GlowLibrary(vm: MusicViewModel) {
         Entry(LineIcons.Folder, "Folders", count(library.folders.size, "folder", "folders")) { actions.selectTab(Tab.FOLDERS) },
         Entry(LineIcons.Genre, "Genres", count(library.genres.size, "genre", "genres")) { actions.selectTab(Tab.GENRES) },
         Entry(LineIcons.Radio, "Radio", "DI.fm, SomaFM and stations worldwide") { actions.selectTab(Tab.RADIO) },
+        Entry(LineIcons.Record, "My mixes", if (mixes.isEmpty()) "Recorded on the DJ decks" else count(mixes.size, "mix", "mixes")) { actions.navigate(Route.Mixes) },
         Entry(LineIcons.Queue, "Queue", songCount(state.queue.size)) { actions.selectTab(Tab.QUEUE) },
     )
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)) {

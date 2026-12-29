@@ -43,6 +43,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 
 enum class QueueOrder(val label: String) {
     TITLE("Title"),
@@ -151,6 +153,48 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             _hasLoadedOnce.value = true
             restoreQueueOnce(lib)
         }
+    }
+
+    /**
+     * Writes new song info into the file and brings the library up to date. Returns null when it
+     * worked, otherwise what went wrong, in plain words.
+     */
+    suspend fun saveTags(song: Song, tags: com.cadence.player.tags.SongTags, cover: ByteArray?): String? {
+        val app = getApplication<Application>()
+        // A file can't be replaced safely while it is being played: stop, and carry on afterwards.
+        val resume = if (player.state.value.currentId == song.id) player.pauseForEdit() else null
+        val problem = withContext(Dispatchers.IO) {
+            runCatching { com.cadence.player.tags.TagIo.write(app, song, tags, cover) }.exceptionOrNull()
+        }
+        if (problem == null) {
+            if (cover != null) ArtworkLoader.coverChanged(app, song)
+            withContext(Dispatchers.IO) {
+                val path = com.cadence.player.tags.TagIo.pathOf(app, song.id)
+                if (path != null) kotlinx.coroutines.withTimeoutOrNull(8000) {
+                    kotlinx.coroutines.suspendCancellableCoroutine { done ->
+                        android.media.MediaScannerConnection.scanFile(app, arrayOf(path), null) { _, _ -> if (done.isActive) done.resumeWith(Result.success(Unit)) }
+                    }
+                }
+            }
+            val lib = runCatching { MediaRepository.load(app, settings.value.minDurationSec) }.getOrNull()
+            if (lib != null) {
+                _library.value = lib
+                lib.byId[song.id]?.let { player.replaceEverywhere(it.toMediaItem()) }
+            }
+        }
+        resume?.invoke()
+        return when (problem) {
+            null -> null
+            is SecurityException -> "Android didn't allow changing this file"
+            is org.jaudiotagger.audio.exceptions.CannotReadException, is org.jaudiotagger.audio.exceptions.InvalidAudioFrameException -> "this file has an unusual format"
+            else -> problem.message?.replaceFirstChar { it.lowercase() } ?: "something went wrong"
+        }
+    }
+
+    /** Plays a mix recorded on the decks. */
+    fun playMix(mix: com.cadence.player.data.Mix) {
+        val known = mix.songId?.let { library.value.byId[it] }
+        if (known != null) play(listOf(known), 0, "My mixes") else playExternal(mix.uri)
     }
 
     private fun restoreQueueOnce(lib: Library) {

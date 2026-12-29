@@ -366,6 +366,8 @@ private fun MainScaffold(vm: MusicViewModel, openPlayerRequest: MutableStateFlow
             MoreItem.THEMES -> navigator.push(Route.Themes)
             MoreItem.VISUALIZER -> showVisualizer = true
             MoreItem.EQUALIZER -> navigator.push(Route.Equalizer)
+            MoreItem.LYRICS -> navigator.push(Route.Lyrics)
+            MoreItem.MIXES -> navigator.push(Route.Mixes)
             MoreItem.SLEEP -> showSleep = true
             MoreItem.SPEED -> showSpeed = true
             MoreItem.RESCAN -> {
@@ -531,12 +533,17 @@ private fun RouteContent(route: Route, vm: MusicViewModel, onBack: () -> Unit) {
         Route.Settings -> SettingsScreen(vm, onBack)
         Route.Dj -> DjScreen(vm, onBack)
         Route.Themes -> ThemeGalleryScreen(vm, onBack)
+        Route.Lyrics -> com.cadence.player.ui.extras.LyricsScreen(vm, onBack)
+        Route.Mixes -> com.cadence.player.ui.extras.MixesScreen(vm, onBack)
+        is Route.EditSong -> com.cadence.player.ui.extras.EditSongScreen(vm, route.id, onBack)
     }
 }
 
 private enum class MoreItem(val label: String, val icon: ImageVector) {
     DECKS("DJ decks", LineIcons.Dj),
     DJ("Auto DJ", LineIcons.Equalizer),
+    MIXES("My mixes", LineIcons.Record),
+    LYRICS("Lyrics", LineIcons.Lyrics),
     CUSTOMIZE("Customize player", LineIcons.Edit),
     THEMES("Themes & layout", LineIcons.Palette),
     VISUALIZER("Visualizer", LineIcons.Visualizer),

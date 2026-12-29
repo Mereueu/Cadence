@@ -241,7 +241,8 @@ fun GlowPlayer(vm: MusicViewModel, song: Song, onClose: () -> Unit) {
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 14.dp).height(64.dp).clip(RoundedCornerShape(24.dp)).background(Color.White.copy(alpha = 0.13f)),
                 ) {
-                    GlowTool(LineIcons.Equalizer, "Equalizer") { actions.navigate(Route.Equalizer) }
+                    GlowTool(LineIcons.Lyrics, "Lyrics") { actions.navigate(Route.Lyrics) }
+                    GlowTool(LineIcons.Equalizer, "EQ") { actions.navigate(Route.Equalizer) }
                     GlowTool(LineIcons.Visualizer, "Visuals") { actions.openVisualizer() }
                     GlowTool(LineIcons.Sleep, "Timer", sleepEndsAt != null) { actions.openSleepTimer() }
                     GlowTool(LineIcons.Queue, "Queue") { actions.selectTab(Tab.QUEUE) }

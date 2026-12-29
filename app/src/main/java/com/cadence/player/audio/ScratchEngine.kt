@@ -32,6 +32,9 @@ class ScratchEngine(context: Context, private val sessionId: Int) {
     val fxA = DjFxProcessor()
     val fxB = DjFxProcessor()
 
+    /** While a mix is recorded, scratches go into it from here. */
+    @Volatile var recordTo: MixLane? = null
+
     /** How long sound takes from here to the speaker, in ms. */
     @Volatile var latencyMs = 40.0
         private set
@@ -85,6 +88,10 @@ class ScratchEngine(context: Context, private val sessionId: Int) {
                 for (i in mix.indices) out[i] = mix[i].coerceIn(-32768, 32767).toShort()
                 val w = track.write(out, 0, out.size)
                 if (w < 0) break
+                recordTo?.let { lane ->
+                    lane.stream.put(burst, rate, { out[it * 2] / 32768f }, { out[it * 2 + 1] / 32768f })
+                    if (loops % 5 == 0) lane.log.add(System.nanoTime(), lane.stream.written - latencyMs * MIX_RATE / 1000)
+                }
                 written += w / 2
                 if (++loops % 50 == 0) {
                     // Keep the queue as short as this phone manages without dropouts.

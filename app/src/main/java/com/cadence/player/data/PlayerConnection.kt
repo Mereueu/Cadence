@@ -208,6 +208,25 @@ class PlayerConnection(
         }
     }
 
+    /** Lets go of the current file. Call the result to pick up again at the same place. */
+    fun pauseForEdit(): () -> Unit {
+        val c = controller ?: return {}
+        val at = c.currentPosition
+        val playing = c.playWhenReady
+        c.pause()
+        c.stop()
+        return {
+            c.seekTo(at)
+            c.prepare()
+            if (playing) c.play()
+        }
+    }
+
+    /** Uses new details for a song wherever it is in the queue. */
+    fun replaceEverywhere(item: MediaItem) = withController { c ->
+        for (i in 0 until c.mediaItemCount) if (c.getMediaItemAt(i).mediaId == item.mediaId) c.replaceMediaItem(i, item)
+    }
+
     fun next() = withController { it.seekToNext() }
     fun previous() = withController { it.seekToPrevious() }
 

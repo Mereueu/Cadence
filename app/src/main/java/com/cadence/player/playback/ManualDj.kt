@@ -15,10 +15,15 @@ import androidx.media3.exoplayer.ExoPlayer
 import com.cadence.player.audio.AnalysisManager
 import com.cadence.player.audio.HandTracker
 import com.cadence.player.audio.LiveAudio
+import com.cadence.player.audio.MixRecorder
+import com.cadence.player.audio.OutputTap
 import com.cadence.player.audio.PcmCache
 import com.cadence.player.audio.ScratchEngine
 import com.cadence.player.audio.ScratchVoice
 import com.cadence.player.audio.TrackAnalysis
+import com.cadence.player.data.Mix
+import com.cadence.player.data.MixStore
+import com.cadence.player.data.MixTrack
 import com.cadence.player.data.Song
 import kotlin.math.PI
 import kotlin.math.abs
@@ -35,6 +40,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -126,6 +132,8 @@ object ManualDj {
         val note: String? = null,
         val quantize: Boolean = true,
         val smartFader: Boolean = false,
+        /** Seconds recorded so far, or null when no mix is being recorded. */
+        val recordingSec: Int? = null,
     ) {
         fun deck(side: Side) = if (side == Side.A) a else b
     }
@@ -136,6 +144,7 @@ object ManualDj {
 
     private var loop: Job? = null
     private var prefs: SharedPreferences? = null
+    private var appContext: Context? = null
 
     // Mutable engine state mirrored into [state] on every tick.
     private val decks = mutableMapOf(Side.A to Deck(), Side.B to Deck())
@@ -189,6 +198,86 @@ object ManualDj {
     private val scratches = mutableMapOf<Side, Scratch?>(Side.A to null, Side.B to null)
     private fun voice(side: Side): ScratchVoice? = engine?.let { if (side == Side.A) it.voiceA else it.voiceB }
 
+    // ------------------------------------------------------------------ recording a mix
+
+    private var recorder: MixRecorder? = null
+    private val heardFor = mutableMapOf(Side.A to 0L, Side.B to 0L)
+    private val listed = mutableMapOf<Side, Long?>(Side.A to null, Side.B to null)
+    private val tracks = mutableListOf<MixTrack>()
+    private var lastNoteNs = 0L
+
+    /** Starts recording the decks, or stops and saves the mix. */
+    fun toggleRecording() {
+        if (recorder != null) {
+            finishRecording()
+            return
+        }
+        val app = appContext ?: return
+        if (!OutputTap.available) {
+            note = "This phone can't record the decks"
+            return
+        }
+        val name = "Mix " + java.text.SimpleDateFormat("yyyy-MM-dd HH.mm", java.util.Locale.US).format(java.util.Date())
+        val r = MixRecorder(app, name)
+        recorder = r
+        tracks.clear()
+        for (side in Side.entries) { heardFor[side] = 0L; listed[side] = null }
+        Decks.tapA.start(r.laneA)
+        Decks.tapB.start(r.laneB)
+        engine?.recordTo = r.scratch
+        for (side in Side.entries) if (scratches[side] != null) lane(r, side).gains.set(r.startedNs, 0f)
+        note = "Recording. Press REC again to save the mix"
+    }
+
+    private fun lane(r: MixRecorder, side: Side) = if (side == Side.A) r.laneA else r.laneB
+
+    private fun finishRecording() {
+        val r = recorder ?: return
+        recorder = null
+        r.stop()
+        val list = tracks.toList()
+        val app = appContext
+        // The last second is still on its way through; the taps close once it is in.
+        scope.launch {
+            repeat(12) { Decks.tapA.note(); Decks.tapB.note(); delay(20L) }
+            Decks.tapA.stop()
+            Decks.tapB.stop()
+            engine?.recordTo = null
+            val uri = withContext(Dispatchers.IO) { r.await() }
+            if (uri == null) {
+                PlaybackNotices.post("The mix couldn't be saved. Is there enough free space?")
+            } else {
+                MixStore.add(Mix(uri, r.name, System.currentTimeMillis(), r.lengthMs, list))
+                PlaybackNotices.post("Saved “${r.name}”. It's in Library under My mixes")
+            }
+            if (app != null && _state.value.active) note = if (uri == null) "The mix couldn't be saved" else "Mix saved in Library, My mixes"
+        }
+    }
+
+    /** While recording: notes what is heard when, and writes down each song once it has been on for a while. */
+    private fun updateRecording(nowNs: Long, elapsedMs: Double) {
+        val r = recorder ?: return
+        if (r.failed) {
+            finishRecording()
+            return
+        }
+        if (nowNs - lastNoteNs > 30_000_000L) {
+            lastNoteNs = nowNs
+            Decks.tapA.note()
+            Decks.tapB.note()
+        }
+        for (side in Side.entries) {
+            val d = decks[side]!!
+            if (d.songId == null || d.songId == listed[side]) continue
+            heardFor[side] = if (d.playing && d.level > 0.12f) heardFor[side]!! + elapsedMs.toLong() else 0L
+            if (heardFor[side]!! > 8000) {
+                listed[side] = d.songId
+                tracks += MixTrack((r.lengthMs - heardFor[side]!!).coerceAtLeast(0L), d.title, d.artist)
+                heardFor[side] = 0L
+            }
+        }
+    }
+
     fun toggleVinyl(side: Side) {
         decks[side] = decks[side]!!.copy(vinyl = !decks[side]!!.vinyl)
     }
@@ -218,6 +307,7 @@ object ManualDj {
         scratches[side] = s
         // The player runs on silently underneath: with slip it is where the track would have been.
         p.volume = SILENT
+        recorder?.let { lane(it, side).gains.set(now, 0f) }
         return true
     }
 
@@ -264,6 +354,7 @@ object ManualDj {
         scratches[side] = null
         voice(side)?.finish(0.04)
         player(side)?.volume = 1f
+        recorder?.let { lane(it, side).gains.set(System.nanoTime(), 1f) }
         smoothers[side]!!.reset()
         lockHoldUntil[side] = SystemClock.elapsedRealtime() + 350
     }
@@ -328,6 +419,7 @@ object ManualDj {
         crossfader = if (AutoDj.playerB?.isPlaying == true) 0.5f else 0f
         note = null
         val app = context.applicationContext
+        appContext = app
         // With the app's equalizer on, scratches go through it too (a little slower on some phones).
         engine = ScratchEngine(app, if (AudioEffects.state.value.enabled) a?.audioSessionId ?: 0 else 0)
         for (side in Side.entries) pcm.getOrPut(side) { PcmCache(app) }.request(decks[side]!!.songId)
@@ -353,6 +445,7 @@ object ManualDj {
         if (!_state.value.active) return
         loop?.cancel()
         loop = null
+        finishRecording()
         for (side in Side.entries) {
             finishScratchNow(side)
             pcm[side]?.clear()
@@ -888,6 +981,7 @@ object ManualDj {
             smoothPos[side] = smoothers[side]!!.update(p.currentPosition.toDouble(), p.isPlaying, p.playbackParameters.speed.toDouble(), elapsedMs)
         }
         for (side in Side.entries) player(side)?.let { updateScratch(side, it, now) }
+        updateRecording(nowNs, elapsedMs)
         for (side in Side.entries) updateBeatLock(side, now)
         for (side in Side.entries) {
             val p = player(side) ?: continue
@@ -1055,7 +1149,7 @@ object ManualDj {
         _state.value = State(
             active = active, a = a, b = b, crossfader = crossfader,
             sharpCurve = sharp, pitchRange = range, echoBeats = echoBeats, fxDepth = fxDepth, note = note,
-            quantize = quantize, smartFader = smart,
+            quantize = quantize, smartFader = smart, recordingSec = recorder?.let { (it.lengthMs / 1000).toInt() },
         )
     }
 

@@ -58,6 +58,7 @@ import com.cadence.player.ui.components.DetailTopBar
 import com.cadence.player.ui.components.Pill
 import com.cadence.player.ui.sheets.SleepTimerSheet
 import com.cadence.player.ui.theme.CadenceColors
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit) {
@@ -69,6 +70,16 @@ fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
     var hasCrash by remember { mutableStateOf(com.cadence.player.CrashLog.read() != null) }
     var confirmClear by remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var toRestore by remember { mutableStateOf<android.net.Uri?>(null) }
+    var restored by remember { mutableStateOf<com.cadence.player.data.Backup.Summary?>(null) }
+    val saveBackup = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) scope.launch {
+            val r = runCatching { com.cadence.player.data.Backup.save(context, library, uri) }
+            actions.showMessage(if (r.isSuccess) "Backup saved" else "The backup couldn't be saved there. Try another folder")
+        }
+    }
+    val openBackup = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { toRestore = it }
     var showSleep by remember { mutableStateOf(false) }
     val uiTheme = com.cadence.player.ui.custom.UiStore.config.collectAsStateWithLifecycle().value.theme
     val version = remember {
@@ -168,8 +179,36 @@ fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit) {
                 )
             }
 
+            SettingsSection("Home Screen")
+            SettingsCard {
+                ClickRow(
+                    icon = com.cadence.player.ui.theme.LineIcons.Home,
+                    title = "Add the widget",
+                    subtitle = "Cover, song and controls on your Home Screen",
+                    onClick = {
+                        if (!com.cadence.player.widget.PlayerWidget.offer(context)) {
+                            actions.showMessage("Hold an empty spot on your Home Screen, choose Widgets, then Cadence")
+                        }
+                    },
+                )
+            }
+
             SettingsSection("Data")
             SettingsCard {
+                ClickRow(
+                    icon = Icons.Rounded.Refresh,
+                    title = "Save a backup",
+                    subtitle = "Playlists, favorites, hot cues, lyrics you added, your look and settings",
+                    onClick = { saveBackup.launch(com.cadence.player.data.Backup.suggestedName()) },
+                )
+                Divider()
+                ClickRow(
+                    icon = Icons.Rounded.Refresh,
+                    title = "Restore a backup",
+                    subtitle = "Adds its playlists to yours and takes over its settings",
+                    onClick = { openBackup.launch(arrayOf("*/*")) },
+                )
+                Divider()
                 ClickRow(
                     icon = Icons.Rounded.DeleteSweep,
                     title = "Clear listening history",
@@ -214,7 +253,7 @@ fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit) {
                     Column {
                         Text("Cadence $version", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            "Offline music player. Your files never leave your device.",
+                            "Your music never leaves your phone.",
                             style = MaterialTheme.typography.bodySmall,
                             color = CadenceColors.TextSecondary,
                         )
@@ -224,6 +263,36 @@ fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit) {
         }
     }
 
+    toRestore?.let { uri ->
+        ConfirmDialog(
+            title = "Restore this backup?",
+            message = "Its playlists and favorites are added to yours. Its look, equalizer and settings replace the ones you have now. Cadence starts again afterwards.",
+            confirmLabel = "Restore",
+            onConfirm = {
+                toRestore = null
+                scope.launch {
+                    runCatching { com.cadence.player.data.Backup.restore(context, library, uri) }
+                        .onSuccess { restored = it }
+                        .onFailure { actions.showMessage(it.message ?: "The backup couldn't be read") }
+                }
+            },
+            onDismiss = { toRestore = null },
+        )
+    }
+    restored?.let { r ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = {},
+            containerColor = CadenceColors.SurfaceHigh,
+            title = { Text("Backup restored") },
+            text = {
+                Text(
+                    "${if (r.playlists == 1) "1 playlist" else "${r.playlists} playlists"} restored. " +
+                        if (r.songsMissing == 0) "Every song was found on this phone." else "${r.songsFound} songs were found on this phone, ${r.songsMissing} were not.",
+                )
+            },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { com.cadence.player.data.Backup.restart(context) }) { Text("Restart Cadence") } },
+        )
+    }
     if (confirmClear) {
         ConfirmDialog(
             title = "Clear listening history?",

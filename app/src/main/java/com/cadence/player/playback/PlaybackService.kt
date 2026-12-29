@@ -39,6 +39,7 @@ import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.runBlocking
 import com.cadence.player.MainActivity
 import com.cadence.player.data.AppStore
+import com.cadence.player.widget.PlayerWidget
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.ListeningExecutorService
@@ -65,12 +66,16 @@ class PlaybackService : MediaLibraryService() {
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) lastCountedId = null
             countCurrentPlay()
             saveQueue()
+            PlayerWidget.refresh(this@PlaybackService)
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) failuresInARow = 0
             if (isPlaying) countCurrentPlay() else saveQueue()
+            PlayerWidget.refresh(this@PlaybackService)
         }
+
+        override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = PlayerWidget.refresh(this@PlaybackService)
 
         override fun onPlayerError(error: PlaybackException) {
             val player = mediaSession?.player ?: return
@@ -176,6 +181,7 @@ class PlaybackService : MediaLibraryService() {
         mediaSession = null
         browseExecutor.shutdown()
         AudioEffects.release()
+        PlayerWidget.refresh(this)
         super.onDestroy()
     }
 

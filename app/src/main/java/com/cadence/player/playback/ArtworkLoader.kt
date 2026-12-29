@@ -30,6 +30,24 @@ object ArtworkLoader {
     private const val SCHEME = "cadence-art"
     private val missing = ConcurrentHashMap.newKeySet<String>()
 
+    /** Songs whose cover was changed in Cadence: their own picture goes before the album's. */
+    @Volatile private var changed: Set<Long> = emptySet()
+    @Volatile var version = 0
+        private set
+
+    fun init(context: Context) {
+        changed = context.getSharedPreferences("covers", Context.MODE_PRIVATE).getStringSet("changed", emptySet()).orEmpty().mapNotNull { it.toLongOrNull() }.toSet()
+        version = changed.size
+    }
+
+    fun coverChanged(context: Context, song: com.cadence.player.data.Song) {
+        changed = changed + song.id
+        version++
+        missing.clear()
+        context.getSharedPreferences("covers", Context.MODE_PRIVATE).edit().putStringSet("changed", changed.map { it.toString() }.toSet()).apply()
+        coil.Coil.imageLoader(context).memoryCache?.clear()
+    }
+
     fun artUri(albumId: Long, songId: Long): Uri = Uri.Builder()
         .scheme(SCHEME)
         .authority("art")
@@ -50,7 +68,10 @@ object ArtworkLoader {
     fun load(context: Context, request: ArtRequest, sizePx: Int): Bitmap? {
         val key = "${request.albumId}:${request.songId}"
         if (key in missing) return null
-        val bitmap = loadAlbumArt(context, request.albumId, sizePx)
+        // Android keeps showing an album's old picture for a while after a cover was changed.
+        val own = request.songId in changed
+        val bitmap = (if (own) loadEmbedded(context, request.songId, sizePx) else null)
+            ?: loadAlbumArt(context, request.albumId, sizePx)
             ?: loadEmbedded(context, request.songId, sizePx)
         if (bitmap == null) missing.add(key)
         return bitmap
@@ -140,6 +161,6 @@ class ArtFetcher(
 class ArtKeyer : Keyer<ArtRequest> {
     override fun key(data: ArtRequest, options: Options): String {
         val requested = (options.size.width as? Dimension.Pixels)?.px ?: 900
-        return "art:${data.albumId}:${data.songId}:${ArtworkLoader.bucketFor(requested)}"
+        return "art:${ArtworkLoader.version}:${data.albumId}:${data.songId}:${ArtworkLoader.bucketFor(requested)}"
     }
 }
