@@ -3,7 +3,7 @@
 An offline music player and DJ app for Android, built with Jetpack Compose and Media3.
 Your music never leaves your phone. The app has no ads, no account and no tracking.
 
-**Current version: 1.9.0**
+**Current version: 2.1.0**
 
 ---
 
@@ -30,6 +30,10 @@ Your music never leaves your phone. The app has no ads, no account and no tracki
 - **Playlists:** create, rename, delete and drag to reorder; add songs with a searchable picker; save the queue as a playlist.
 - **Smart lists:** Favorites, Recently added, Recently played, Most played and Not played.
 - **Queue:** drag to reorder, remove songs, or jump to any song. You can sort it by title, artist, album, length, random or **harmonic order** (by key and tempo).
+- **Lyrics** that follow the song: from the song itself, from an `.lrc` file, or typed in by you. Tap a line to jump there. Looking them up on [lrclib.net](https://lrclib.net) is optional and off until you turn it on; only title, artist, album and length are sent.
+- **Song info editor:** title, artist, album, genre, year, track number and cover, saved in the music file itself. Cadence changes a copy, checks it, and only then replaces the original.
+- **Home Screen widget** in two sizes, with cover, playback buttons and favorite.
+- **Backup and restore:** playlists, favorites, play counts, hot cues, lyrics, layout and settings in one file. Restoring adds to what is there. Your DI.fm key is left out.
 - **Search** across songs, albums and artists. It ignores accents.
 - **Other playback tools:** a sleep timer with fade-out, playback speed, play next and add to queue.
 - **Volume levelling:** optional loudness normalisation keeps every song at a similar volume.
@@ -53,6 +57,8 @@ Tabs along the bottom open the rest without hiding the waveforms, the keys or th
 | Songs tab | **Good matches** for the song that is playing (by key and tempo), all songs, favorites and recently added, each with BPM, key and **A / B** buttons to load it. Plus search |
 | Hot cues, Loops, Rolls, Jump, Key | 8 big pads per deck: hot cues A–H (saved per song; placed and named automatically: START, BUILD, DROP, BREAK, OUTRO), loops from ¼ to 32 beats, rolls from 1/16, beat jump ±1 to 32, and key shift −3 to +3 or matched to the other deck (press again for the original key) |
 | FX tab | Beat-synced **echo** with length and depth, **filter**, **slip**, and quick vocals-only / music-only (an approximation based on stereo placement and frequency, not AI separation) |
+| REC | Records what you hear, scratches and effects included, and saves it as an M4A in **Music/Cadence mixes**, with a track list. Listen again under **Library → My mixes** |
+| Visuals | The [visuals](#visualizer) play between the decks and follow both songs. Tap for another one, hold to switch them off |
 | Crossfader | **Smart fade** swaps bass and filters the outgoing deck; **Fast cut** opens at once, for scratching |
 
 When you leave the decks, a song playing on deck B moves to the main player without a gap.
@@ -77,11 +83,12 @@ One tap changes the queue, the screen layout and how playback behaves. Tap the m
 | Party | DJ mixing in harmonic order; the music never stops |
 
 ## Visualizer
-**MilkDrop**, the classic Winamp visualizer, rendered by [Butterchurn](https://github.com/jberg/butterchurn) (MIT) with its community preset packs, hundreds of presets in all.
-- **Reacts to the music:** it uses the audio the app is playing, with no microphone needed.
-- **Preset changes:** presets change automatically every 15 s to 2 min, or with every new song. Double-tap for a random preset.
-- **Choosing presets:** mark favourites, show favourites only, or search the full list.
-- **Quality:** Battery saver, Balanced or Sharpest.
+Three kinds of visuals, all moving to the music the app is playing, with no microphone needed:
+- **MilkDrop**, the classic Winamp visualizer: hundreds of community presets, rendered by [Butterchurn](https://github.com/jberg/butterchurn) (MIT).
+- **Fosfora:** 15 visuals from [Fosfora](https://github.com/kevinraymond/fosfora) by Kevin Raymond (MIT or Apache-2.0), translated to WebGL with `scripts/fosfora-convert.py`.
+- **Your own:** add GIFs, pictures and MP4 or WebM videos. They pulse with the beat.
+
+Show all of them or one kind only. They change by themselves every 15 s to 2 min, or with every new song; double-tap for a random one. Mark favorites, search the full list, and choose between Battery saver, Balanced and Sharpest.
 
 ## Radio
 - **DI.fm:** all channels, using your own DI.fm Premium listen key (enter it in the Radio tab).
@@ -130,5 +137,6 @@ To add yours, tap **Share theme** in the app, add the JSON to that file and open
 ## Build and signing
 - **Requirements:** Kotlin 2.0, Android Gradle Plugin 8.7, compile SDK 35, target SDK 34, minimum SDK 26 (Android 8.0).
 - **Building:** open the project in Android Studio and press **Run**, or run `./gradlew assembleRelease`.
-- **Checks:** every build first runs automatic tests for loops, sync, key matching, beat detection and waveforms. Each new build is then tried on an Android emulator, and its screenshots and report go to the `test-screenshots` branch.
+- **Checks:** every build first runs automatic tests for loops, sync, key matching, beat detection, waveforms, recording, lyrics and backups. Each new build is then tried on an Android emulator, and its screenshots and report go to the `test-screenshots` branch.
+- **Libraries:** song info is read and written with [JAudiotagger](https://www.jthink.net/jaudiotagger/) (LGPL).
 - **Signing:** release builds are signed with a key kept in two repository secrets, never in the code: `CADENCE_KEYSTORE_BASE64` (the keystore, base64-encoded) and `CADENCE_KEYSTORE_PASSWORD`. Local builds without them are signed with the Android debug key.

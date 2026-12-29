@@ -126,10 +126,93 @@ def measure(name, seconds=20):
     say(f"  {name}: processor {load}; {val('Total frames rendered')} frames, late {val('Janky frames')}, typical frame {val('50th percentile')}, slowest 5% {val('95th percentile')}")
 
 
+def new_in_2(label):
+    """Recording, lyrics, song info, visuals, widget and backup. Everything here runs while the player screen is open."""
+    # The mix recorded on the decks: is it there, how long is it, and is there sound in it?
+    found = [f for f in sh("shell", "ls", "'/sdcard/Music/Cadence mixes/'").splitlines() if f.endswith(".m4a")]
+    if not found:
+        say("  PROBLEM: no recorded mix was saved")
+    else:
+        sh("pull", f"/sdcard/Music/Cadence mixes/{found[-1]}", f"{OUT}/{label}-mix.m4a")
+        r = subprocess.run(["ffmpeg", "-i", f"{OUT}/{label}-mix.m4a", "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True).stderr
+        os.remove(f"{OUT}/{label}-mix.m4a")
+        val = lambda k: (re.search(k, r) or [0, "?"])[1]
+        say(f"  recorded mix: {val(r'Duration: ([0-9:.]+)')} long, average {val(r'mean_volume: (.*) dB')} dB, peak {val(r'max_volume: (.*) dB')} dB")
+    for l in sh("logcat", "-d", "-v", "brief", "CadenceVisuals:I", "*:S").splitlines()[-15:]:
+        say("  visuals: " + l[:200])
+    # Lyrics.
+    tap_text("Lyrics", last=True); time.sleep(2); shot(f"{label}-a-lyrics"); alive("lyrics")
+    sh("shell", "input", "keyevent", "4"); time.sleep(1)
+    # Song info: change the title, let Android ask, and see that the file really has the new one.
+    tap_text("More options", last=True); shot(f"{label}-b-song-menu")
+    if tap_text("Edit song info", last=True):
+        time.sleep(2)
+        title = next((n for n in nodes() if n[0] in COVERS), None)
+        if title:
+            tap(title[2], title[3], 1)
+            sh("shell", "input", "keyevent", "123"); sh("shell", "input", "text", "Edited"); time.sleep(1)
+            sh("shell", "input", "keyevent", "4"); time.sleep(1)
+            shot(f"{label}-b-edit")
+            tap_text("Save", last=True); time.sleep(2)
+            shot(f"{label}-b-edit-ask")
+            if any(n[0] == "Allow" for n in nodes()):
+                tap_text("Allow")
+            time.sleep(6)
+            shot(f"{label}-b-edit-done")
+            sh("pull", f"/sdcard/Music/{title[0]}.mp3", "/tmp/edited.mp3")
+            r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration:format_tags=title,artist:stream=codec_type", "-of", "compact", "/tmp/edited.mp3"], capture_output=True, text=True).stdout
+            say("  song info in the file: " + " / ".join(r.split()))
+            if "Edited" not in r:
+                say("  PROBLEM: the new title is not in the file")
+        alive("song info")
+    if not any(n[0] == "Visuals" for n in nodes()):
+        sh("shell", "input", "keyevent", "4"); time.sleep(1)
+    # Visuals: MilkDrop first, then only the Fosfora ones.
+    if not any(n[0] == "Visuals" for n in nodes()):
+        tap_text("Player", last=True); time.sleep(2)
+    if tap_text("Visuals", last=True):
+        time.sleep(12); shot(f"{label}-c-visuals")
+        for n in range(3):
+            if any(x[0] in ("Fosfora only", "Loading the visuals…") for x in nodes()):
+                break
+            tap(size[0] / 2, size[1] / 2, 1)
+            if tap_first("All visuals", "MilkDrop only"):
+                time.sleep(3)
+        for n in range(3):
+            time.sleep(6); shot(f"{label}-c-fosfora-{n + 1}")
+            tap(size[0] / 2, size[1] / 2, 1); tap_first("RANDOM")
+        measure("visuals", 10)
+        alive("visuals")
+        sh("shell", "input", "keyevent", "4"); time.sleep(2)
+    # My mixes, then settings: backup and widget.
+    open_menu(); tap_text("My mixes", last=True); time.sleep(2); shot(f"{label}-d-mixes"); alive("my mixes")
+    sh("shell", "input", "keyevent", "4"); time.sleep(1)
+    open_menu(); tap_text("Settings", last=True); time.sleep(2)
+    for wanted in ("Add the widget", "Save a backup"):
+        for _ in range(8):
+            if any(n[0] == wanted for n in nodes()):
+                break
+            sh("shell", "input", "swipe", str(size[0] // 2), str(size[1] * 3 // 4), str(size[0] // 2), str(size[1] // 3), "500"); time.sleep(1)
+        shot(f"{label}-e-settings")
+        if not tap_text(wanted, tries=1):
+            continue
+        time.sleep(4); shot(f"{label}-e-{wanted.split()[-1]}-ask")
+        tap_first("SAVE", "Save", "Add to home screen", "Add automatically"); time.sleep(4)
+        shot(f"{label}-e-{wanted.split()[-1]}-done"); alive(wanted)
+    say("  backup files: " + (", ".join(f for f in sh("shell", "ls", "/sdcard/Download/").splitlines() if "adence" in f) or "PROBLEM: none"))
+    sh("shell", "input", "keyevent", "3"); time.sleep(4); shot(f"{label}-f-home-screen")
+    sh("shell", "input", "swipe", str(size[0] * 4 // 5), str(size[1] // 2), str(size[0] // 5), str(size[1] // 2), "300"); time.sleep(2); shot(f"{label}-f-home-screen-2")
+
+
 def alive(step):
     ok = bool(sh("shell", "pidof", PKG).strip())
     if not ok:
         say(f"  CRASHED at: {step}")
+        why = sh("shell", "dumpsys", "activity", "exit-info", PKG)
+        say("    " + " | ".join(l.strip() for l in why.splitlines() if "reason=" in l or "description=" in l)[:600])
+        log = sh("logcat", "-d", "-v", "brief", "-b", "main,crash,system").splitlines()
+        odd = [l for l in log if re.search(r"libc\b|DEBUG|chromium|CadenceVisuals|cr_|lowmemorykiller|lmkd|Fatal signal", l)]
+        say("\n".join("    " + l[:220] for l in odd[-60:]))
     return ok
 
 
@@ -156,6 +239,7 @@ sh("shell", "settings", "put", "global", "hide_error_dialogs", "1")   # other ap
 sh("shell", "am", "broadcast", "-a", "android.intent.action.CLOSE_SYSTEM_DIALOGS")
 sh("logcat", "-c")
 finished = []
+visuals_failed = []
 
 for label, apk in APKS:
     say(f"{label}")
@@ -173,7 +257,14 @@ for label, apk in APKS:
     shot(f"{label}-2-menu")
     if not tap_text("DJ decks"):
         continue
-    time.sleep(4)
+    time.sleep(12)
+    if not alive("opening the decks"):
+        # The second time the visuals between the decks stay off, and everything else can still be tried.
+        say("  trying once more")
+        sh("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity"); time.sleep(6)
+        open_menu(); tap_text("DJ decks"); time.sleep(6)
+        visuals_failed.append(label)
+    shot(f"{label}-3z-decks-open")
     new = any(n[1] == "Sync deck A" for n in nodes())     # the 1.9 layout names its buttons
     if new:
         tap_first("Songs"); tap_first("All songs")
@@ -200,7 +291,7 @@ for label, apk in APKS:
             time.sleep(2)
         time.sleep(25)  # analysis and detailed waveforms
     shot(f"{label}-3-decks-loaded")
-    if not alive("loading decks"):
+    if new and not alive("loading decks"):
         continue
     # Look the buttons up now: once the waveforms move, the screen can't be read any more.
     ns = nodes()
@@ -215,6 +306,9 @@ for label, apk in APKS:
     fader = ((374, 284), (422, 284)) if new else ((352, 350), (422, 350))
     strokes = (((165, 180), (245, 180), 500), ((245, 180), (165, 180), 400)) if new else (((92, 225), (142, 225), 500), ((142, 225), (92, 225), 400))
     swipe = lambda a, b, ms: sh("shell", "input", "swipe", *[str(int(v)) for v in (*deck_xy(*a), *deck_xy(*b))], str(ms))
+    rec = at.get("Record the mix")
+    if rec:
+        tap(*rec, 1)
     tap(*play[0]); tap(*play[-1])
     swipe(*fader, 600)
     time.sleep(1)
@@ -240,6 +334,9 @@ for label, apk in APKS:
             say("  " + l.split("): ", 1)[-1])
     alive("scratching")
     tap(*play[0]); tap(*play[-1], 2)   # pause both
+    if rec:
+        tap(*rec, 4)
+        shot(f"{label}-6c-recorded")
     measure("both decks paused", 10)
     if new:
         tap_first("Close decks"); time.sleep(2)
@@ -258,6 +355,8 @@ for label, apk in APKS:
         tap_text("Player", last=True); time.sleep(2)
     shot(f"{label}-9-player")
     measure("player screen, playing")
+    if rec:
+        new_in_2(label)
     if alive("player"):
         finished.append(label)
     sh("shell", "am", "force-stop", PKG)
@@ -268,4 +367,7 @@ say("crashes in the log: " + ("none" if not crash else "\n" + "\n".join(log.spli
 if len(finished) < len(APKS):
     say("NOT FULLY CHECKED: " + ", ".join(l for l, _ in APKS if l not in finished))
 open(f"{OUT}/report.txt", "w").write("\n".join(report) + "\n")
-sys.exit(1 if crash or len(finished) < len(APKS) else 0)
+if visuals_failed:
+    say("PROBLEM: the visuals took the app down: " + ", ".join(visuals_failed))
+    open(f"{OUT}/report.txt", "w").write("\n".join(report) + "\n")
+sys.exit(1 if crash or visuals_failed or len(finished) < len(APKS) else 0)

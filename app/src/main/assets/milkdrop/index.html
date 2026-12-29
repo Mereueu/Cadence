@@ -5,12 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <style>
 html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+.layer { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; opacity: 0; transition: opacity .8s; }
+.layer.on { opacity: 1; }
+#own { overflow: hidden; }
+#own > * { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; will-change: transform; }
+#own > .whole { object-fit: contain; }
 </style>
 </head>
 <body>
-<canvas id="c"></canvas>
+<canvas id="c" class="layer on"></canvas>
+<canvas id="f" class="layer"></canvas>
+<div id="own" class="layer"></div>
 <script src="lib/files.js"></script>
+<script src="fosfora-data.js"></script>
+<script src="fosfora.js"></script>
 <script src="milk.js"></script>
 </body>
 </html>

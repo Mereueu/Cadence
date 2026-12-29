@@ -8,9 +8,17 @@ import android.graphics.Color as AndroidColor
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
+import android.util.Log
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -49,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +81,10 @@ import com.cadence.player.audio.LiveAudio
 import com.cadence.player.ui.sheets.CadenceSheet
 import com.cadence.player.ui.theme.CadenceColors
 import com.cadence.player.ui.theme.LineIcons
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
 private tailrec fun Context.activity(): Activity? = when (this) {
@@ -99,6 +111,19 @@ private class MilkPrefs(context: Context) {
     var quality: Float
         get() = p.getFloat("quality", 0.75f)
         set(v) = p.edit().putFloat("quality", v).apply()
+    /** Set while the visuals between the decks start up. Still set at the next start: they took the app down. */
+    var starting: Boolean
+        get() = p.getBoolean("small_starting", false)
+        @SuppressLint("ApplySharedPref")
+        set(v) { p.edit().putBoolean("small_starting", v).commit() }
+    /** The visuals crashed on this phone, so they stay off between the decks until the person holds to turn them on. */
+    var tooMuch: Boolean
+        get() = p.getBoolean("small_too_much", false)
+        set(v) = p.edit().putBoolean("small_too_much", v).apply()
+    /** Which visuals to pick from: one of [VisualKind]. */
+    var kind: VisualKind
+        get() = VisualKind.entries.firstOrNull { it.name == p.getString("kind", null) } ?: VisualKind.All
+        set(v) = p.edit().putString("kind", v.name).apply()
     var last: String?
         get() = p.getString("last", null)
         set(v) = p.edit().putString("last", v).apply()
@@ -106,6 +131,7 @@ private class MilkPrefs(context: Context) {
 
 /** JavaScript ↔ app bridge. JS calls arrive on a background thread, so state updates hop to the main thread. */
 private class MilkBridge(
+    private val context: Context,
     private val qualityOf: () -> Float,
     private val readyCb: (List<String>) -> Unit,
     private val presetCb: (String) -> Unit,
@@ -118,6 +144,10 @@ private class MilkBridge(
 
     @JavascriptInterface
     fun quality(): String = qualityOf().toString()
+
+    /** The person's own GIFs, pictures and videos. */
+    @JavascriptInterface
+    fun mine(): String = OwnVisuals.json(context)
 
     @JavascriptInterface
     fun onReady(json: String) {
@@ -134,6 +164,23 @@ private class MilkBridge(
     @JavascriptInterface
     fun onError(message: String) {
         main.post { errorCb(message) }
+    }
+}
+
+/** Android may end the engine that draws the visuals, for example when memory runs out. Without this the whole app would go with it. */
+private class MilkClient(private val gone: () -> Unit) : WebViewClient() {
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        Log.w("CadenceVisuals", "engine gone, crashed=${detail.didCrash()}")
+        gone()
+        return true
+    }
+}
+
+/** Engine messages, for finding out why visuals don't work on some phone. */
+private val milkConsole get() = object : WebChromeClient() {
+    override fun onConsoleMessage(m: ConsoleMessage): Boolean {
+        Log.i("CadenceVisuals", m.message().take(300))
+        return true
     }
 }
 
@@ -165,16 +212,32 @@ fun VisualizerScreen(vm: MusicViewModel, onClose: () -> Unit) {
     var history by remember { mutableStateOf(listOf<String>()) }
     var webView by remember { mutableStateOf<WebView?>(null) }
 
-    fun pool(): List<String> = if (favOnly && favorites.isNotEmpty()) names.filter { it in favorites } else names
+    var kind by remember { mutableStateOf(prefs.kind) }
+
+    fun pool(): List<String> = if (favOnly && favorites.isNotEmpty()) names.filter { it in favorites } else ofKind(names, kind)
 
     fun load(name: String, blend: Float = 2.7f) {
         webView?.evaluateJavascript("window.cadence && window.cadence.load(${jsString(name)}, $blend)", null)
     }
 
     fun random() {
-        val p = pool().filter { it != current }
-        if (p.isNotEmpty()) load(p.random())
+        pickVisual(pool(), current)?.let { load(it) }
     }
+
+    val scope = rememberCoroutineScope()
+    val add = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) scope.launch {
+            val added = withContext(Dispatchers.IO) { uris.mapNotNull { OwnVisuals.add(context, it) } }
+            if (added.isEmpty()) {
+                Toast.makeText(context, "Couldn't add that file. GIFs, pictures and MP4 videos up to 60 MB work.", Toast.LENGTH_LONG).show()
+            } else {
+                webView?.evaluateJavascript("window.cadence && window.cadence.refresh()", null)
+                delay(300)
+                load(OWN_PREFIX + added.last(), 0f)
+            }
+        }
+    }
+    fun addOwn() = add.launch(arrayOf("image/*", "video/mp4", "video/webm"))
 
     fun next(step: Int) {
         val p = pool()
@@ -234,8 +297,16 @@ fun VisualizerScreen(vm: MusicViewModel, onClose: () -> Unit) {
                     settings.javaScriptEnabled = true
                     settings.mediaPlaybackRequiresUserGesture = false
                     settings.allowFileAccess = true
+                    webChromeClient = milkConsole
+                    webViewClient = MilkClient {
+                        webView = null
+                        (parent as? ViewGroup)?.removeView(this)
+                        destroy()
+                        error = "The visuals stopped. Close this screen and open it again."
+                    }
                     addJavascriptInterface(
                         MilkBridge(
+                            ctx,
                             qualityOf = { quality },
                             readyCb = { names = it },
                             presetCb = { n ->
@@ -283,7 +354,7 @@ fun VisualizerScreen(vm: MusicViewModel, onClose: () -> Unit) {
                         Text(
                             when {
                                 error != null -> error!!
-                                names.isEmpty() -> "Loading MilkDrop presets…"
+                                names.isEmpty() -> "Loading the visuals…"
                                 else -> current ?: "—"
                             },
                             color = Color.White, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -340,6 +411,13 @@ fun VisualizerScreen(vm: MusicViewModel, onClose: () -> Unit) {
                             cycle = cycles[(cycles.indexOf(cycle).coerceAtLeast(0) + 1) % cycles.size]
                             prefs.cycleSeconds = cycle
                         }
+                        Chip(kind.label, kind != VisualKind.All) {
+                            val has = VisualKind.entries.filter { k -> k == VisualKind.All || ofKind(names, k, strict = true).isNotEmpty() }
+                            kind = has[(has.indexOf(kind) + 1) % has.size]
+                            prefs.kind = kind
+                            if (current !in ofKind(names, kind)) random()
+                        }
+                        Chip("Add your own", false) { addOwn() }
                         Chip("New song, new look", perSong) { perSong = !perSong; prefs.perSong = perSong }
                         Chip("Favourites only${if (favorites.isNotEmpty()) " (${favorites.size})" else ""}", favOnly) {
                             favOnly = !favOnly
@@ -354,7 +432,7 @@ fun VisualizerScreen(vm: MusicViewModel, onClose: () -> Unit) {
                         }
                     }
                     Text(
-                        "${names.size} MilkDrop presets · Butterchurn (MIT) · tap to hide, double-tap for random",
+                        "${names.size} visuals · MilkDrop by Butterchurn, Fosfora by Kevin Raymond (both MIT) · tap to hide, double-tap for random",
                         color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp,
                     )
                 }
@@ -371,6 +449,13 @@ fun VisualizerScreen(vm: MusicViewModel, onClose: () -> Unit) {
             onFavorite = { n ->
                 favorites = if (n in favorites) favorites - n else favorites + n
                 prefs.favorites = favorites
+            },
+            onAdd = { addOwn() },
+            onRemove = { n ->
+                OwnVisuals.remove(context, n.removePrefix(OWN_PREFIX))
+                if (n in favorites) { favorites = favorites - n; prefs.favorites = favorites }
+                webView?.evaluateJavascript("window.cadence && window.cadence.refresh()", null)
+                if (n == current) random()
             },
             onDismiss = { showList = false },
         )
@@ -399,6 +484,8 @@ private fun PresetList(
     favorites: Set<String>,
     onPick: (String) -> Unit,
     onFavorite: (String) -> Unit,
+    onAdd: () -> Unit,
+    onRemove: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
@@ -410,14 +497,19 @@ private fun PresetList(
     CadenceSheet(onDismiss = onDismiss) {
         Column(Modifier.padding(horizontal = 20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Presets", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text("Visuals", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Box(
+                    Modifier.clip(RoundedCornerShape(50)).border(1.dp, CadenceColors.Outline, RoundedCornerShape(50)).clickable(onClick = onAdd)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                ) { Text("Add your own", color = CadenceColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium) }
+                Spacer(Modifier.width(8.dp))
                 Chip("Favourites", favOnly) { favOnly = !favOnly }
             }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Search ${names.size} presets") },
+                placeholder = { Text("Search ${names.size} visuals") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -440,6 +532,12 @@ private fun PresetList(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (n.startsWith(OWN_PREFIX)) {
+                            Text(
+                                "Remove", color = CadenceColors.TextSecondary, fontSize = 12.sp,
+                                modifier = Modifier.clickable { onRemove(n) }.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
                         Spacer(Modifier.width(8.dp))
                         Icon(
                             if (n in favorites) LineIcons.HeartFilled else LineIcons.Heart,
@@ -472,40 +570,65 @@ class SmallMilk(context: Context) {
     var on by mutableStateOf(true)
         private set
 
-    internal val view: WebView? = runCatching {
-        WebView(context).apply {
-            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            setBackgroundColor(AndroidColor.BLACK)
-            settings.javaScriptEnabled = true
-            settings.allowFileAccess = true
-            addJavascriptInterface(
-                MilkBridge(qualityOf = { 0.6f }, readyCb = { names = it; change(0f) }, presetCb = { current = it }, errorCb = { works = false }),
-                "CadenceMilk",
-            )
-            loadUrl("file:///android_asset/milkdrop/index.html")
-        }
-    }.getOrNull()
+    internal var view: WebView? by mutableStateOf(null)
+        private set
+    private val app = context.applicationContext
+    private val main = Handler(Looper.getMainLooper())
+    private val settled = Runnable { prefs.starting = false }
 
     init {
+        if (prefs.starting) {
+            prefs.tooMuch = true
+            prefs.starting = false
+        }
+        if (prefs.tooMuch) on = false else start(context)
+    }
+
+    private fun start(context: Context) {
+        prefs.starting = true
+        main.postDelayed(settled, 15_000)
+        view = runCatching {
+            WebView(context).apply {
+                layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                setBackgroundColor(AndroidColor.BLACK)
+                settings.javaScriptEnabled = true
+                settings.allowFileAccess = true
+                settings.mediaPlaybackRequiresUserGesture = false
+                webChromeClient = milkConsole
+                webViewClient = MilkClient { works = false; release() }
+                addJavascriptInterface(
+                    MilkBridge(app, qualityOf = { 0.6f }, readyCb = { names = it; if (it.isEmpty()) works = false else change(0f) }, presetCb = { current = it }, errorCb = { works = false }),
+                    "CadenceMilk",
+                )
+                loadUrl("file:///android_asset/milkdrop/index.html")
+            }
+        }.getOrNull()
         if (view == null) works = false
     }
 
     /** Moves on to another visual. */
     fun change(blend: Float = 2f) {
         val liked = prefs.favorites
-        val pool = (if (prefs.favoritesOnly && liked.isNotEmpty()) names.filter { it in liked } else names).filter { it != current }
-        if (pool.isNotEmpty()) view?.evaluateJavascript("window.cadence && window.cadence.load(${jsString(pool.random())}, $blend)", null)
+        val pick = pickVisual(if (prefs.favoritesOnly && liked.isNotEmpty()) names.filter { it in liked } else ofKind(names, prefs.kind), current)
+        if (pick != null) view?.evaluateJavascript("window.cadence && window.cadence.load(${jsString(pick)}, $blend)", null)
     }
 
     val changeEverySeconds: Int get() = prefs.cycleSeconds
 
-    fun toggle() {
+    fun toggle(context: Context) {
         on = !on
-        if (on) view?.onResume() else view?.onPause()
+        if (on && view == null) {
+            prefs.tooMuch = false
+            start(context)
+        } else if (on) view?.onResume() else view?.onPause()
     }
 
     fun release() {
-        view?.let {
+        main.removeCallbacks(settled)
+        prefs.starting = false
+        val gone = view
+        view = null
+        gone?.let {
             (it.parent as? ViewGroup)?.removeView(it)
             it.stopLoading()
             it.loadUrl("about:blank")
@@ -538,14 +661,15 @@ fun rememberSmallMilk(): SmallMilk {
 /** Tap for another visual, hold to switch them off or on. */
 @Composable
 fun SmallMilkView(milk: SmallMilk, modifier: Modifier, fallback: @Composable () -> Unit) {
+    val context = LocalContext.current
     Box(modifier.background(Color.Black)) {
         val web = milk.view
-        if (!milk.works || web == null) fallback()
-        else if (milk.on) AndroidView(
+        if (!milk.works) fallback()
+        else if (milk.on && web != null) AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { web.also { (it.parent as? ViewGroup)?.removeView(it) } },
         )
         else Text("Visuals off", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp, modifier = Modifier.align(Alignment.Center))
-        Box(Modifier.fillMaxSize().pointerInput(milk) { detectTapGestures(onTap = { if (milk.on) milk.change() else milk.toggle() }, onLongPress = { milk.toggle() }) })
+        Box(Modifier.fillMaxSize().pointerInput(milk) { detectTapGestures(onTap = { if (milk.on) milk.change() else milk.toggle(context) }, onLongPress = { milk.toggle(context) }) })
     }
 }
