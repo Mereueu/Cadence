@@ -158,8 +158,11 @@ for label, apk in APKS:
     shot(f"{label}-3-decks-loaded")
     if not alive("loading decks"):
         continue
-    deck_tap(141, 361)              # play A
-    deck_tap(751, 361)              # play B
+    play = sorted((n[2], n[3]) for n in nodes() if n[1].lower().startswith("play"))
+    if len(play) < 2:
+        say("  could not find the PLAY buttons")
+        continue
+    tap(*play[0]); tap(*play[-1])
     x0, y0 = deck_xy(352, 350); x1, _ = deck_xy(422, 350)
     sh("shell", "input", "swipe", *map(str, map(int, (x0, y0, x1, y0, 600))))
     time.sleep(1)
@@ -182,7 +185,7 @@ for label, apk in APKS:
         if "scratch" in l:
             say("  " + l.split("): ", 1)[-1])
     alive("scratching")
-    deck_tap(141, 361); deck_tap(751, 361, 2)   # pause both
+    tap(*play[0]); tap(*play[-1], 2)   # pause both
     measure("both decks paused", 10)
     deck_tap(21, 21, 3)             # close the decks
     shot(f"{label}-7-after-decks")
