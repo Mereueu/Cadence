@@ -1,0 +1,63 @@
+name: Emulator check
+
+# Runs the newest build on an Android emulator next to the one before it. Screenshots and the
+# report go to the "test-screenshots" branch, which only ever holds the latest result.
+on:
+  workflow_run:
+    workflows: [ Build APK ]
+    types: [ completed ]
+  push:
+    branches: [ main ]
+    paths: [ scripts/emulator-check.py, .github/workflows/emulator-check.yml ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: emulator-check
+
+jobs:
+  check:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the two newest builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p apks
+          for n in $(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=60" --jq '.[].tag_name' | sed -n 's/^build-//p' | sort -n | tail -2); do
+            gh release download "build-$n" --pattern '*.apk' --output "apks/build$n.apk"
+          done
+          ls -la apks
+          sudo apt-get install -y -q imagemagick > /dev/null
+
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - name: Run the app
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: python3 scripts/emulator-check.py result $(ls apks/*.apk | sort -V | sed 's|apks/\(.*\)\.apk|\1=apks/\1.apk|')
+
+      - name: Publish the result
+        if: always()
+        run: |
+          [ -d result ] || { echo "nothing to publish"; exit 0; }
+          cat result/report.txt || true
+          cd result && git init -q -b test-screenshots && git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Emulator check of $GITHUB_SHA"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" test-screenshots

@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Runs Cadence on an Android emulator the way a person would and records what happens.
+
+Usage: emulator-check.py OUT_DIR LABEL=APK [LABEL=APK ...]
+For every APK (each installed over the one before): starts the app, puts two generated test tracks on
+the DJ decks, plays, syncs and loops them, takes screenshots, and measures the work the app does.
+"""
+import math, os, re, struct, subprocess, sys, time, wave
+
+PKG = "com.cadence.player"
+OUT = sys.argv[1]
+APKS = [a.split("=", 1) for a in sys.argv[2:]]
+report = []
+
+
+def sh(*args, check=False):
+    r = subprocess.run(["adb", *args], capture_output=True, timeout=180)
+    if check and r.returncode:
+        raise SystemExit(f"adb {args}: {r.stderr.decode()}")
+    return r.stdout.decode(errors="replace")
+
+
+def say(text):
+    print(text, flush=True)
+    report.append(text)
+
+
+def track(path, bpm, hz, seconds=150):
+    """A simple beat: kick on every beat, hi-hat between them, a bass note, quieter first 16 beats."""
+    rate = 44100
+    beat = 60 / bpm
+    data = bytearray()
+    for i in range(rate * seconds):
+        t = i / rate
+        p = t % beat
+        v = 0.75 * math.sin(2 * math.pi * 55 * p) * math.exp(-p * 22)
+        q = (t + beat / 2) % beat
+        v += 0.18 * math.sin(2 * math.pi * 5200 * q * (1 + 0.3 * math.sin(i))) * math.exp(-q * 60)
+        v += 0.16 * math.sin(2 * math.pi * hz * t)
+        if t < 16 * beat:
+            v *= 0.45
+        data += struct.pack("<h", int(max(-1, min(1, v)) * 30000))
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(bytes(data))
+
+
+def shot(name):
+    raw = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True).stdout
+    png = f"{OUT}/{name}.png"
+    open(png, "wb").write(raw)
+    subprocess.run(["convert", png, "-resize", "1600x1600>", "-quality", "82", f"{OUT}/{name}.jpg"])
+    os.remove(png)
+
+
+def nodes():
+    sh("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+    xml = sh("shell", "cat", "/sdcard/ui.xml")
+    found = []
+    for m in re.finditer(r"<node [^>]*>", xml):
+        n = dict(re.findall(r'([\w-]+)="([^"]*)"', m.group(0)))
+        b = list(map(int, re.findall(r"\d+", n.get("bounds", "0 0 0 0"))))
+        if len(b) == 4:
+            found.append((n.get("text", ""), n.get("content-desc", ""), (b[0] + b[2]) // 2, (b[1] + b[3]) // 2))
+    return found
+
+
+def tap(x, y, wait=1.0):
+    sh("shell", "input", "tap", str(int(x)), str(int(y)))
+    time.sleep(wait)
+
+
+def tap_text(label, tries=4, last=False):
+    for _ in range(tries):
+        hits = [n for n in nodes() if label.lower() in (n[0].lower(), n[1].lower())]
+        if hits:
+            n = hits[-1 if last else 0]
+            tap(n[2], n[3], 1.5)
+            return True
+        time.sleep(2)
+    say(f"  could not find “{label}”")
+    return False
+
+
+def deck_xy(x, y):
+    """Position in the 844×390 DJ layout → pixels."""
+    w, h = max(size), min(size)
+    u = min(w / 844, h / 390)
+    return (w - 844 * u) / 2 + x * u, (h - 390 * u) / 2 + y * u
+
+
+def deck_tap(x, y, wait=1.0):
+    tap(*deck_xy(x, y), wait)
+
+
+def cpu_ms():
+    pid = sh("shell", "pidof", PKG).split()
+    if not pid:
+        return None
+    f = sh("shell", "cat", f"/proc/{pid[0]}/stat").rsplit(")", 1)[1].split()
+    return (int(f[11]) + int(f[12])) * 10
+
+
+def measure(name, seconds=20):
+    sh("shell", "dumpsys", "gfxinfo", PKG, "reset")
+    c0, t0 = cpu_ms(), time.time()
+    time.sleep(seconds)
+    c1, t1 = cpu_ms(), time.time()
+    g = sh("shell", "dumpsys", "gfxinfo", PKG)
+    val = lambda k: (re.search(k + r": ([^\n]+)", g) or [None, "?"])[1]
+    load = "app not running" if c0 is None or c1 is None else f"{(c1 - c0) / (t1 - t0) / 10:.0f}% of one core"
+    say(f"  {name}: processor {load}; {val('Total frames rendered')} frames, late {val('Janky frames')}, typical frame {val('50th percentile')}, slowest 5% {val('95th percentile')}")
+
+
+def alive(step):
+    ok = bool(sh("shell", "pidof", PKG).strip())
+    if not ok:
+        say(f"  CRASHED at: {step}")
+    return ok
+
+
+size = list(map(int, re.findall(r"(\d+)x(\d+)", sh("shell", "wm", "size"))[-1]))
+os.makedirs(OUT, exist_ok=True)
+sh("shell", "mkdir", "-p", "/sdcard/Music")
+for name, bpm, hz in (("First Light", 124, 220.0), ("Second Wind", 128, 246.9), ("Half Step", 64, 220.0)):
+    track(f"/tmp/{name}.wav", bpm, hz)
+    sh("push", f"/tmp/{name}.wav", "/sdcard/Music/", check=True)
+sh("shell", "content", "call", "--uri", "content://media", "--method", "scan_volume", "--arg", "external_primary")
+time.sleep(5)
+sh("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")
+sh("logcat", "-c")
+
+for label, apk in APKS:
+    say(f"{label}")
+    r = subprocess.run(["adb", "install", "-r", apk], capture_output=True)
+    say("  installed: " + r.stdout.decode().strip().splitlines()[-1])
+    for p in ("READ_MEDIA_AUDIO", "POST_NOTIFICATIONS"):
+        sh("shell", "pm", "grant", PKG, f"android.permission.{p}")
+    start = sh("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+    say("  first start: " + (re.search(r"TotalTime: (\d+)", start) or [0, "?"])[1] + " ms")
+    time.sleep(8)
+    shot(f"{label}-1-home")
+    if not alive("start"):
+        continue
+    tap_text("More")
+    shot(f"{label}-2-menu")
+    if not tap_text("DJ decks"):
+        continue
+    time.sleep(4)
+    for x, song in ((90, "First Light"), (770, "Second Wind")):
+        deck_tap(x, 21, 3)
+        tap_text("ALL", tries=1)
+        tap_text(song, last=True)
+        time.sleep(2)
+    time.sleep(25)  # analysis and detailed waveforms
+    shot(f"{label}-3-decks-loaded")
+    if not alive("loading decks"):
+        continue
+    deck_tap(141, 361)              # play A
+    deck_tap(751, 361)              # play B
+    x0, y0 = deck_xy(352, 350); x1, _ = deck_xy(422, 350)
+    sh("shell", "input", "swipe", *map(str, map(int, (x0, y0, x1, y0, 600))))
+    time.sleep(1)
+    deck_tap(533, 201, 5)           # SYNC on B
+    shot(f"{label}-4-playing")
+    measure("both decks playing")
+    alive("playing")
+    deck_tap(580, 357, 3)           # 4-beat loop on B
+    shot(f"{label}-5-looping")
+    measure("deck B looping", 12)
+    shot(f"{label}-6-still-looping")
+    deck_tap(580, 357, 2)
+    alive("looping")
+    deck_tap(141, 361); deck_tap(751, 361, 2)   # pause both
+    measure("both decks paused", 10)
+    deck_tap(21, 21, 3)             # close the decks
+    shot(f"{label}-7-after-decks")
+    tap_text("More"); tap_text("Auto DJ"); time.sleep(2)
+    shot(f"{label}-8-auto-dj")
+    alive("Auto DJ")
+    sh("shell", "input", "keyevent", "4"); time.sleep(1)
+    tap_text("Player"); shot(f"{label}-9-player")
+    alive("player")
+    sh("shell", "am", "force-stop", PKG)
+
+log = sh("logcat", "-d", "-v", "brief", "AndroidRuntime:E", "*:S")
+crash = [l for l in log.splitlines() if "FATAL" in l or PKG in l or "Exception" in l]
+say("crashes in the log: " + ("none" if not crash else "\n" + "\n".join(log.splitlines()[:60])))
+open(f"{OUT}/report.txt", "w").write("\n".join(report) + "\n")
+sys.exit(1 if crash else 0)
