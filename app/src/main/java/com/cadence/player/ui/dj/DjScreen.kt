@@ -138,7 +138,7 @@ fun DjScreen(vm: MusicViewModel, onBack: () -> Unit) {
 
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
             MinimalButton(
-                "Open DJ decks: jogs, pads, EQ, crossfader",
+                "Open DJ decks",
                 null,
                 { actions.openDecks() },
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),

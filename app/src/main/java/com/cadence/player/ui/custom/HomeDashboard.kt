@@ -108,9 +108,9 @@ fun HomeDashboard(vm: MusicViewModel) {
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        MinimalButton("Shuffle", LineIcons.Shuffle, { vm.shuffle(library.songs, "All songs"); actions.selectTab(Tab.PLAYER) }, Modifier.weight(1f))
-                        MinimalButton("Auto DJ", LineIcons.Dj, { AutoDj.updateConfig { it.copy(enabled = true) }; actions.navigate(Route.Dj) }, Modifier.weight(1f))
-                        MinimalButton("Visuals", LineIcons.Visualizer, { actions.openVisualizer() }, Modifier.weight(1f))
+                        MinimalButton("Shuffle", LineIcons.Shuffle, { vm.shuffle(library.songs, "All songs"); actions.selectTab(Tab.PLAYER) }, Modifier.weight(1f), stacked = true)
+                        MinimalButton("Auto DJ", LineIcons.Dj, { AutoDj.updateConfig { it.copy(enabled = true) }; actions.navigate(Route.Dj) }, Modifier.weight(1f), stacked = true)
+                        MinimalButton("Visuals", LineIcons.Visualizer, { actions.openVisualizer() }, Modifier.weight(1f), stacked = true)
                     }
                     WidgetType.RECENT -> SongCarousel("Jump back in", recent.mapNotNull { vm.songById(it) }.take(20), w.size, onSeeAll = { actions.navigate(Route.SmartDetail(SmartList.RECENTLY_PLAYED)) }) { list, i -> vm.play(list, i, "Recently played") }
                     WidgetType.FAVORITES -> SongCarousel("Favorites", favorites.mapNotNull { vm.songById(it) }.take(20), w.size, onSeeAll = { actions.navigate(Route.SmartDetail(SmartList.FAVORITES)) }) { list, i -> vm.play(list, i, "Favorites") }

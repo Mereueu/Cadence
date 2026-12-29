@@ -103,7 +103,7 @@ data class TrackAnalysis(
         .toString()
 
     companion object {
-        const val VERSION = 2
+        const val VERSION = 3
 
         private fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.NO_WRAP)
         private fun unb64(s: String) = Base64.decode(s, Base64.NO_WRAP)

@@ -40,6 +40,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +54,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -322,6 +326,8 @@ fun MinimalButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     primary: Boolean = false,
+    /** Icon above the label, for several buttons side by side. */
+    stacked: Boolean = false,
 ) {
     val uiStyle = com.cadence.player.ui.theme.LocalUiStyle.current
     val accent = MaterialTheme.colorScheme.primary
@@ -351,12 +357,41 @@ fun MinimalButton(
             .hifiKey(radius = 6.dp)
             .clip(RoundedCornerShape(6.dp))
     }
+    val text: @Composable (TextStyle) -> Unit = { base ->
+        // One line, always: a label that doesn't fit gets a little smaller instead of breaking a word.
+        var scale by remember(label, base) { mutableFloatStateOf(1f) }
+        Text(
+            label.uppercase(),
+            style = base.copy(fontSize = base.fontSize * scale),
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { if (it.hasVisualOverflow && scale > 0.7f) scale -= 0.06f },
+        )
+    }
+    if (stacked && icon != null) {
+        Column(
+            modifier
+                .height(66.dp)
+                .then(styled)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 6.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.height(7.dp))
+            text(MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.2.sp))
+        }
+        return
+    }
     Row(
         modifier
             .height(46.dp)
             .then(styled)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 14.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -364,11 +399,7 @@ fun MinimalButton(
             Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(10.dp))
         }
-        Text(
-            label.uppercase(),
-            style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 1.6.sp),
-            color = color,
-        )
+        text(MaterialTheme.typography.labelLarge.copy(letterSpacing = 1.6.sp))
     }
 }
 

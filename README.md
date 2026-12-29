@@ -3,7 +3,7 @@
 An offline music player and DJ app for Android, built with Jetpack Compose and Media3.
 Your music never leaves your phone. The app has no ads, no account and no tracking.
 
-**Current version: 1.7.1**
+**Current version: 1.8.0**
 
 ---
 
@@ -32,7 +32,9 @@ Your music never leaves your phone. The app has no ads, no account and no tracki
 - **Search** across songs, albums and artists. It ignores accents.
 - **Other playback tools:** a sleep timer with fade-out, playback speed, play next and add to queue.
 - **Volume levelling:** optional loudness normalisation keeps every song at a similar volume.
+- **Crash details:** if the app ever crashes, it saves the details on your phone only. You can share or delete them under **Settings → Data**.
 - **System controls:** notification, lock-screen and Bluetooth controls. The app resumes your last queue.
+- **If a song can't play,** the app says why in plain language and moves on to the next one.
 - **Formats:** plays MP3, AAC/M4A, **FLAC**, **WAV**, OGG, Opus, AIFF and more. It also handles "Open with" from file managers.
 
 ## DJ decks
@@ -41,8 +43,8 @@ A full-screen, landscape two-deck setup in a **Neon Club** style, laid out like 
 | Section | What you get |
 |---|---|
 | Deck info | Title and artist (tap to load), tempo with pitch %, **key in its Camelot colour** with a dot showing how well it mixes with the other deck, a **phrase countdown** (e.g. "DROP 7.3" bars.beats to the next drop), and remaining time that flashes red in the last 30 seconds |
-| Waveforms | Two large waveforms drawn like the Auto DJ screen (lows in the middle, mids and highs outside, 8-bar phrase lines), stacked on the same time scale with a **phase meter** between them so you can see the beats line up. **CLEAN** white or rekordbox-style **3-band colours** (blue lows, orange mids, white highs), hot-cue flags, loop region and memory cue. **Pinch to zoom**, double-tap to reset, drag to nudge (playing) or scrub (paused). Above and below, a phrase-coloured overview of the whole track; tap it to jump |
-| Decks | Jog wheels with spinning artwork, a position ring with loop arc and cue marker that flashes red near the end. Turn a jog while playing to nudge, while paused to scrub. Play, CUE (CDJ-style), pitch fader (±4 / 8 / 16 %) and SYNC (tempo + beat phase) |
+| Waveforms | Two large waveforms drawn like the Auto DJ screen (lows in the middle, mids and highs outside, 8-bar phrase lines), stacked on the same time scale with a **phase meter** between them so you can see the beats line up. **CLEAN** white or rekordbox-style **3-band colours** (blue lows, orange mids, white highs), hot-cue flags, loop region and memory cue. **Pinch to zoom**, double-tap to reset, drag to nudge (playing) or scrub (paused). Drawn from 100 slices a second, so single kicks and hats stay sharp when zoomed in. Above and below, a phrase-coloured overview of the whole track; tap it to jump |
+| Decks | Jog wheels with spinning artwork, a position ring with loop arc and cue marker that flashes red near the end. Turn a jog while playing to nudge, while paused to scrub. Play, CUE (CDJ-style), pitch fader (±4 / 8 / 16 %) and SYNC (tempo + beat phase). A synced deck **stays locked** to the other one until you touch its jog, waveform or pitch, and SYNC also matches half and double tempo (e.g. 87 with 174 BPM) |
 | Performance pads | 8 pads per deck with five modes: **Hot Cue** (A–H, saved per song; set automatically and labelled by phrase: START, BUILD, DROP, BREAK, OUTRO), **Beat Loop** (¼ to 32 beats), **Beat Jump** (±1, 4, 16, 32), **Roll** (1/16 to 8, with slip) and **Key Shift** (−3 to +3, original, match) |
 | Loops | **Seamless, sample-accurate loops** that stay on the beat of a synced deck: no gap on repeat and no drift. CDJ-style auto loop (½ · LOOP n · ×2). Without slip, leaving a loop plays on from where you are; with slip, it jumps to where the track would have been |
 | Modern features | **Key sync** (press again for the original key), **slip mode**, **quantize**, a **smart crossfader** (swaps bass and filters the outgoing deck) and a **cut** curve for scratch-style mixing |
@@ -54,7 +56,7 @@ When you leave the decks, a song playing on deck B moves to the main player with
 ## Auto DJ
 Mixes your queue like a DJ:
 - **Beat-matched transitions:** tempo-matched (pitch kept), beat-aligned and phrase-aware (starts on 8-bar boundaries).
-- **Analysis on the phone:** BPM, musical key (Camelot), intro and outro, sections and a waveform for each song, computed offline.
+- **Analysis on the phone:** BPM, musical key (Camelot), intro and outro, sections and a waveform for each song, computed offline. The beat grid follows kicks, snares and chord changes, so off-beat hi-hats and bass don't throw it off.
 - **Transition styles:** Auto, Blend, Bass swap, Filter sweep, Echo out and Cut.
 - **Manual control:** mix now, extend by 8 bars, skip, or take over the crossfader.
 
@@ -122,6 +124,7 @@ Themes in [`themes/index.json`](themes/index.json) appear in the app under **Mor
 To add yours, tap **Share theme** in the app, add the JSON to that file and open a pull request. The [themes README](themes/README.md) lists the fields.
 
 ## Build and signing
-- **Requirements:** Kotlin 2.0, Android Gradle Plugin 8.5, compile/target SDK 34, minimum SDK 26 (Android 8.0).
+- **Requirements:** Kotlin 2.0, Android Gradle Plugin 8.7, compile SDK 35, target SDK 34, minimum SDK 26 (Android 8.0).
 - **Building:** open the project in Android Studio and press **Run**, or run `./gradlew assembleRelease`.
+- **Checks:** every build first runs automatic tests for loops, sync, key matching, beat detection and waveforms. Each new build is then tried on an Android emulator, and its screenshots and report go to the `test-screenshots` branch.
 - **Signing:** release builds are signed with a key kept in two repository secrets, never in the code: `CADENCE_KEYSTORE_BASE64` (the keystore, base64-encoded) and `CADENCE_KEYSTORE_PASSWORD`. Local builds without them are signed with the Android debug key.

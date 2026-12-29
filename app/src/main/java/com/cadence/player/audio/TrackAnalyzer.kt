@@ -9,11 +9,11 @@ import android.net.Uri
 import android.os.Build
 import java.nio.ByteOrder
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
 /**
@@ -174,13 +174,9 @@ object TrackAnalyzer {
     private fun compute(songId: Long, d: Decoded, onProgress: (Float) -> Unit): TrackAnalysis {
         val x = d.samples
         val sr = d.sampleRate
-        val fps = sr.toDouble() / HOP
         val frames = max(1, (x.size - FRAME) / HOP)
         val fft = Fft(FRAME)
         val mag = FloatArray(FRAME / 2)
-        val prev = FloatArray(FRAME / 2)
-        val onset = FloatArray(frames)
-        val lowOnset = FloatArray(frames)
         val low = FloatArray(frames)
         val mid = FloatArray(frames)
         val high = FloatArray(frames)
@@ -192,17 +188,8 @@ object TrackAnalyzer {
 
         for (f in 0 until frames) {
             fft.magnitudes(x, f * HOP, mag)
-            var flux = 0f
-            var lflux = 0f
             var l = 0f; var m = 0f; var h = 0f
             for (i in 1 until FRAME / 2) {
-                val v = ln(1f + 100f * mag[i])
-                val dlt = v - prev[i]
-                if (dlt > 0) {
-                    flux += dlt
-                    if (i <= lowBin) lflux += dlt
-                }
-                prev[i] = v
                 val e = mag[i] * mag[i]
                 when {
                     i <= lowBin -> l += e
@@ -212,98 +199,16 @@ object TrackAnalyzer {
                 centroidSum += (i * mag[i]).toDouble()
                 centroidW += mag[i].toDouble()
             }
-            onset[f] = flux
-            lowOnset[f] = lflux
             low[f] = sqrt(l); mid[f] = sqrt(m); high[f] = sqrt(h)
         }
         onProgress(0.75f)
 
-        // Normalise onset envelope: subtract local mean (removes slow loudness changes).
-        val env = FloatArray(frames)
-        val win = (fps * 0.5).toInt().coerceAtLeast(1)
-        var running = 0f
-        for (f in 0 until frames) {
-            running += onset[f]
-            if (f >= win) running -= onset[f - win]
-            val mean = running / min(f + 1, win)
-            env[f] = max(0f, onset[f] - mean)
-        }
-
-        // ---- Tempo: autocorrelation, weighted towards 120 BPM, folded to 85..175.
-        val minLag = (60.0 * fps / 200.0).toInt()
-        val maxLag = (60.0 * fps / 60.0).toInt()
-        var bestLag = minLag
-        var bestScore = -1.0
-        for (lag in minLag..maxLag) {
-            var s = 0.0
-            var i = 0
-            while (i + lag < frames) {
-                s += env[i] * env[i + lag]
-                i += 2
-            }
-            val bpm = 60.0 * fps / lag
-            val weight = exp(-0.5 * Math.pow(ln(bpm / 120.0) / ln(2.0) / 0.9, 2.0))
-            val score = s * weight
-            if (score > bestScore) {
-                bestScore = score
-                bestLag = lag
-            }
-        }
-        var bpm = 60.0 * fps / bestLag
-        while (bpm < 85) bpm *= 2
-        while (bpm > 175) bpm /= 2
-
-        // ---- Refine tempo and phase with a comb over the whole track.
-        fun envAt(t: Double): Float {
-            val i = t.toInt()
-            if (i < 0 || i + 1 >= frames) return 0f
-            val fr = (t - i).toFloat()
-            return env[i] * (1 - fr) + env[i + 1] * fr
-        }
-        var bestBpm = bpm
-        var bestPhase = 0.0
-        var best = -1.0
-        var cand = bpm - 1.5
-        while (cand <= bpm + 1.5) {
-            val period = 60.0 * fps / cand
-            val phaseSteps = 32
-            for (p in 0 until phaseSteps) {
-                val phase = period * p / phaseSteps
-                var s = 0.0
-                var t = phase
-                while (t < frames) {
-                    s += envAt(t)
-                    t += period
-                }
-                if (s > best) {
-                    best = s
-                    bestBpm = cand
-                    bestPhase = phase
-                }
-            }
-            cand += 0.05
-        }
-        // Prefer a "round" tempo when it's within 0.15 BPM (most dance music is).
-        val rounded = Math.round(bestBpm * 2) / 2.0
-        if (abs(rounded - bestBpm) < 0.15) bestBpm = rounded
-        val period = 60.0 * fps / bestBpm
-        onProgress(0.85f)
-
-        // ---- Downbeat: of the 4 beat offsets, the one with the strongest kicks.
-        val beatCount = ((frames - bestPhase) / period).toInt()
-        val offsetScore = DoubleArray(4)
-        for (b in 0 until beatCount) {
-            val t = bestPhase + b * period
-            val i = t.roundToInt().coerceIn(0, frames - 1)
-            var s = 0f
-            for (k in max(0, i - 2)..min(frames - 1, i + 2)) s = max(s, lowOnset[k])
-            offsetScore[b % 4] += s.toDouble()
-        }
-        val downOffset = offsetScore.indices.maxByOrNull { offsetScore[it] } ?: 0
-        val firstDownbeatFrame = bestPhase + downOffset * period
-        val beatMs = 60_000.0 / bestBpm
+        // ---- Tempo and beat grid.
+        val beats = BeatTracker.track(x, sr)
+        val beatMs = 60_000.0 / beats.bpm
         val barMs = beatMs * 4
-        val firstDownbeatMs = (firstDownbeatFrame / fps * 1000).toLong()
+        val firstDownbeatMs = beats.firstDownbeatMs.roundToLong()
+        onProgress(0.85f)
 
         // ---- Energy per bar (RMS from samples).
         val totalBars = max(1, ((d.durationMs - firstDownbeatMs) / barMs).toInt())
@@ -452,7 +357,7 @@ object TrackAnalyzer {
         return TrackAnalysis(
             songId = songId,
             durationMs = d.durationMs,
-            bpm = bestBpm.toFloat(),
+            bpm = beats.bpm.toFloat(),
             firstDownbeatMs = firstDownbeatMs,
             keyIndex = bestKey,
             keyConfidence = (bestCorr - secondCorr).toFloat().coerceIn(0f, 1f),

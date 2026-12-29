@@ -178,7 +178,10 @@ for label, apk in APKS:
     shot(f"{label}-8-auto-dj")
     alive("Auto DJ")
     sh("shell", "input", "keyevent", "4"); time.sleep(1)
-    tap_text("Player"); shot(f"{label}-9-player")
+    tap_text("Home", last=True); tap_text("Shuffle"); time.sleep(4)   # plays and opens the player
+    shot(f"{label}-9-player")
+    measure("player screen, playing")
+    tap_text("Now playing", tries=1, last=True)
     alive("player")
     sh("shell", "am", "force-stop", PKG)
 
