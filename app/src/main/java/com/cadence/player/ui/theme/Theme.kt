@@ -32,6 +32,10 @@ object CadenceColors {
 
     fun applyStyle(style: UiStyle, amoled: Boolean) {
         when (style) {
+            UiStyle.AFTERGLOW -> {
+                Background = Color(0xFF0B1120); Surface = Color(0xFF151D30); SurfaceHigh = Color(0xFF1D273C)
+                SurfaceHighest = Color(0xFF2A3650); Outline = Color(0xFF38455F); BarBackground = Color(0xFF151D30)
+            }
             UiStyle.GLASS -> {
                 Background = Color(0xFF140A1C); Surface = Color(0xFF24152F); SurfaceHigh = Color(0xFF2E1C3B)
                 SurfaceHighest = Color(0xFF3A2549); Outline = Color(0xFF4A3460); BarBackground = Color(0xFF1F1229)
@@ -80,6 +84,7 @@ private val CadenceTypography = Typography(
 
 @Composable
 fun CadenceTheme(accent: Color, content: @Composable () -> Unit) {
+    val type = if (LocalUiStyle.current == UiStyle.AFTERGLOW) com.cadence.player.ui.glow.Glow.typography else CadenceTypography
     // Light accents (e.g. Mono white) get dark content on top of them.
     val onAccent = if (accent.luminance() > 0.55f) Color.Black else Color.White
     val scheme = darkColorScheme(
@@ -108,11 +113,11 @@ fun CadenceTheme(accent: Color, content: @Composable () -> Unit) {
         inverseSurface = CadenceColors.TextPrimary,
         inverseOnSurface = CadenceColors.Background,
     )
-    MaterialTheme(colorScheme = scheme, typography = CadenceTypography) {
+    MaterialTheme(colorScheme = scheme, typography = type) {
         // Text and icons default to light-on-dark everywhere, not only inside Surfaces.
         CompositionLocalProvider(
             LocalContentColor provides CadenceColors.TextPrimary,
-            LocalTextStyle provides CadenceTypography.bodyMedium.copy(color = CadenceColors.TextPrimary),
+            LocalTextStyle provides type.bodyMedium.copy(color = CadenceColors.TextPrimary),
             content = content,
         )
     }

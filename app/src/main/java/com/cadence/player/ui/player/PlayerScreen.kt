@@ -23,6 +23,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -104,26 +108,45 @@ import kotlinx.coroutines.launch
 private val Dim = Color(0xFF8C8C8C)
 
 @Composable
-fun PlayerScreen(vm: MusicViewModel) {
+fun PlayerScreen(vm: MusicViewModel, onClose: () -> Unit = {}) {
     val song = vm.currentSong.collectAsStateWithLifecycle().value
     val radio = vm.currentRadio.collectAsStateWithLifecycle().value
     val library by vm.library.collectAsStateWithLifecycle()
-    when {
-        song != null -> ModularSongPlayer(vm, song)
-        radio != null -> RadioPlayer(vm, radio)
-        else -> Box(Modifier.fillMaxSize().statusBarsPadding(), contentAlignment = Alignment.Center) {
-            EmptyState(
-                icon = Icons.Rounded.MusicNote,
-                title = "Nothing playing",
-                message = "Pick a song from Folders, Albums or Playlists, tune in to a station in Radio, or shuffle your whole library.",
-                action = if (library.songs.isNotEmpty()) "Shuffle all songs" else null,
-                onAction = { vm.shuffle(library.songs, "All songs") },
-            )
+    val ui by UiStore.config.collectAsStateWithLifecycle()
+    val editing by UiStore.editingPlayer.collectAsStateWithLifecycle()
+    val glow = ui.theme.style == com.cadence.player.ui.theme.UiStyle.AFTERGLOW
+    // Afterglow has its own player; a layout that the user or a listening mode has changed wins.
+    val own = ui.player != com.cadence.player.ui.custom.Presets.player(com.cadence.player.ui.custom.LayoutPreset.STANDARD)
+    if (glow && song != null && !editing && !own) {
+        com.cadence.player.ui.glow.GlowPlayer(vm, song, onClose)
+        return
+    }
+    val page: @Composable () -> Unit = {
+        when {
+            song != null -> ModularSongPlayer(vm, song)
+            radio != null -> RadioPlayer(vm, radio)
+            else -> Box(Modifier.fillMaxSize().statusBarsPadding(), contentAlignment = Alignment.Center) {
+                EmptyState(
+                    icon = Icons.Rounded.MusicNote,
+                    title = "Nothing playing",
+                    message = "Pick a song from your library, tune in to a station in Radio, or shuffle everything.",
+                    action = if (library.songs.isNotEmpty()) "Shuffle all songs" else null,
+                    onAction = { vm.shuffle(library.songs, "All songs") },
+                )
+            }
+        }
+    }
+    if (!glow) {
+        page()
+    } else {
+        // Afterglow opens the player over the tabs, so it needs its own way out.
+        Column(Modifier.fillMaxSize().background(CadenceColors.Background).statusBarsPadding().navigationBarsPadding()) {
+            Row(Modifier.padding(start = 18.dp, top = 6.dp)) { com.cadence.player.ui.glow.GlowIcon(LineIcons.Down, "Close player") { onClose() } }
+            Box(Modifier.weight(1f).consumeWindowInsets(WindowInsets.statusBars)) { page() }
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RadioPlayer(vm: MusicViewModel, station: RadioStation) {
     val state by vm.player.state.collectAsStateWithLifecycle()

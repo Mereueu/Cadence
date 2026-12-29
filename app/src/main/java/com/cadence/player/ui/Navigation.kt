@@ -12,8 +12,10 @@ import com.cadence.player.ui.theme.LineIcons
 /** Bottom bar tabs, left to right. "More" is a menu, not a tab. */
 enum class Tab(val label: String, val icon: ImageVector) {
     HOME("Home", LineIcons.Home),
+    LIBRARY("Library", LineIcons.Playlists),
     QUEUE("Queue", LineIcons.Queue),
-    PLAYER("Now playing", LineIcons.NowPlaying),
+    PLAYER("Player", LineIcons.NowPlaying),
+    DJ("DJ", LineIcons.Dj),
     FOLDERS("Folders", LineIcons.Folder),
     ALBUMS("Albums", LineIcons.Album),
     ARTISTS("Artists", LineIcons.Artist),
@@ -96,6 +98,8 @@ class UiActions(
     val openSpeed: () -> Unit = {},
     val openVisualizer: () -> Unit = {},
     val openDecks: () -> Unit = {},
+    /** The menu with the equalizer, themes, sleep timer, settings… */
+    val openMore: () -> Unit = {},
 )
 
 val LocalActions = compositionLocalOf<UiActions> { error("UiActions not provided") }

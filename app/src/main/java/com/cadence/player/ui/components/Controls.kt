@@ -371,6 +371,13 @@ fun SeekBar(
         val y = size.height / 2f
         val x = size.width * shown
         when (uiStyle) {
+            com.cadence.player.ui.theme.UiStyle.AFTERGLOW -> {
+                val h = trackHeight.toPx() * 1.4f
+                val cr = androidx.compose.ui.geometry.CornerRadius(h / 2f)
+                drawRoundRect(Color.White.copy(alpha = 0.22f), Offset(0f, y - h / 2f), Size(size.width, h), cr)
+                drawRoundRect(accent, Offset(0f, y - h / 2f), Size(x.coerceAtLeast(h), h), cr)
+                drawCircle(Color.White, thumbRadius.toPx() * 1.2f, Offset(x, y))
+            }
             com.cadence.player.ui.theme.UiStyle.MINIMAL -> {
                 // Hairline track with a thin vertical tick as the thumb.
                 val line = trackHeight.toPx() / 4f

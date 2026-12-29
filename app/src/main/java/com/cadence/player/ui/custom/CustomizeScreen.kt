@@ -135,7 +135,7 @@ fun ThemeGalleryScreen(vm: MusicViewModel, onBack: () -> Unit) {
                                 style = st,
                                 name = st.label,
                                 accent = st.defaultAccent,
-                                accentSource = AccentSource.FIXED,
+                                accentSource = if (st == com.cadence.player.ui.theme.UiStyle.AFTERGLOW) AccentSource.ARTWORK else AccentSource.FIXED,
                             )
                         )
                     }
@@ -217,7 +217,7 @@ fun ThemeGalleryScreen(vm: MusicViewModel, onBack: () -> Unit) {
             Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 MinimalButton("Share layout", null, { share(UiStore.toJson(config), "Share Cadence layout") }, Modifier.weight(1f))
                 MinimalButton("Reset all", null, {
-                    UiStore.update { UiConfig(theme = it.theme) }
+                    UiStore.update { UiConfig(theme = it.theme, tabs = if (it.theme.style == com.cadence.player.ui.theme.UiStyle.AFTERGLOW) Presets.glowTabs else Presets.defaultTabs) }
                     actions.showMessage("Layout reset")
                 }, Modifier.weight(1f))
             }
@@ -508,6 +508,7 @@ private fun StyleCard(style: com.cadence.player.ui.theme.UiStyle, selected: Bool
     val bg = when (style) {
         com.cadence.player.ui.theme.UiStyle.GLASS -> androidx.compose.ui.graphics.Brush.radialGradient(listOf(Color(0xFF7A3A8F), Color(0xFF3A1B52), Color(0xFF0D0712)))
         com.cadence.player.ui.theme.UiStyle.HIFI -> androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xFF1B1B1B), Color(0xFF121212)))
+        com.cadence.player.ui.theme.UiStyle.AFTERGLOW -> androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF8A4A3C), Color(0xFF1B3A52), Color(0xFF0B1120)))
         else -> androidx.compose.ui.graphics.SolidColor(Color.Black)
     }
     val accent = Color(style.defaultAccent)

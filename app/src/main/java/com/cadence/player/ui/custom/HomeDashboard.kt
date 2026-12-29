@@ -59,6 +59,11 @@ private val Dim = Color(0xFF8C8C8C)
 /** A home dashboard made of widgets the user can reorder, resize and hide. */
 @Composable
 fun HomeDashboard(vm: MusicViewModel) {
+    val editingNow by UiStore.editingHome.collectAsStateWithLifecycle()
+    if (com.cadence.player.ui.theme.LocalUiStyle.current == com.cadence.player.ui.theme.UiStyle.AFTERGLOW && !editingNow) {
+        com.cadence.player.ui.glow.GlowHome(vm)
+        return
+    }
     val actions = LocalActions.current
     val ui by UiStore.config.collectAsStateWithLifecycle()
     val editing by UiStore.editingHome.collectAsStateWithLifecycle()

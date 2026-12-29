@@ -7,6 +7,16 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import com.cadence.player.ui.theme.UiStyle
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.ExperimentalSharedTransitionApi
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -139,7 +149,12 @@ fun CadenceRoot(vm: MusicViewModel, openPlayerRequest: MutableStateFlow<Boolean>
     }
     val targetAccent = when (theme.accentSource) {
         AccentSource.FIXED -> Color(theme.accent)
-        AccentSource.ARTWORK -> artAccent?.let { androidx.compose.ui.graphics.lerp(it, Color.White, 0.25f) } ?: Color(theme.accent)
+        AccentSource.ARTWORK -> artAccent?.let { art ->
+            // Bright enough to read on a dark screen, whatever the cover looks like.
+            var c = androidx.compose.ui.graphics.lerp(art, Color.White, 0.25f)
+            while (c.luminance() < 0.38f) c = androidx.compose.ui.graphics.lerp(c, Color.White, 0.15f)
+            c
+        } ?: Color(theme.accent)
         AccentSource.WALLPAPER -> wallpaperAccent ?: Color(theme.accent)
     }
     LaunchedEffect(theme.backdrop, theme.style) { CadenceColors.applyStyle(theme.style, theme.backdrop == Backdrop.AMOLED) }
@@ -153,6 +168,15 @@ fun CadenceRoot(vm: MusicViewModel, openPlayerRequest: MutableStateFlow<Boolean>
 
         val styleBrush = com.cadence.player.ui.theme.styleBackground(theme.style)
         Box(Modifier.fillMaxSize().background(CadenceColors.Background).then(if (styleBrush != null) Modifier.background(styleBrush) else Modifier)) {
+            if (theme.style == UiStyle.AFTERGLOW) {
+                val night = com.cadence.player.ui.glow.Glow.Night
+                com.cadence.player.ui.glow.GlowBackdrop(
+                    currentSong?.art,
+                    Brush.verticalGradient(0f to night.copy(alpha = 0.42f), 0.4f to night.copy(alpha = 0.72f), 0.8f to night),
+                    Modifier.fillMaxSize(),
+                    strength = 0.8f,
+                )
+            }
             if (hasPermission) {
                 MainScaffold(vm, openPlayerRequest)
             } else {
@@ -272,6 +296,11 @@ private fun PermissionScreen(onGranted: () -> Unit) {
     }
 }
 
+/** Heights of Afterglow's tab bar and mini player. */
+private val GLOW_TABS = 72.dp
+private val GLOW_MINI = 74.dp
+
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun MainScaffold(vm: MusicViewModel, openPlayerRequest: MutableStateFlow<Boolean>) {
     val navigator = remember { Navigator(UiStore.config.value.tabs.firstOrNull() ?: Tab.PLAYER) }
@@ -282,13 +311,23 @@ private fun MainScaffold(vm: MusicViewModel, openPlayerRequest: MutableStateFlow
     var showSpeed by remember { mutableStateOf(false) }
     var showVisualizer by rememberSaveable { mutableStateOf(false) }
     var showDecks by rememberSaveable { mutableStateOf(false) }
+    var showMore by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
+    /** In Afterglow the player and library pages open on top, so "back" returns to where you were. */
+    fun openTab(tab: Tab) {
+        val c = UiStore.config.value
+        if (c.theme.style == UiStyle.AFTERGLOW && (tab == Tab.PLAYER || tab !in c.tabs)) {
+            navigator.push(Route.TabRoot(tab))
+        } else {
+            navigator.selectTab(tab)
+        }
+    }
     val wantsPlayer by openPlayerRequest.collectAsStateWithLifecycle()
     LaunchedEffect(wantsPlayer) {
         if (wantsPlayer) {
-            navigator.selectTab(Tab.PLAYER)
+            openTab(Tab.PLAYER)
             openPlayerRequest.value = false
         }
     }
@@ -296,7 +335,7 @@ private fun MainScaffold(vm: MusicViewModel, openPlayerRequest: MutableStateFlow
     val actions = remember(navigator) {
         UiActions(
             navigate = { route -> navigator.push(route) },
-            openPlayer = { navigator.selectTab(Tab.PLAYER) },
+            openPlayer = { openTab(Tab.PLAYER) },
             openSongMenu = { song, ctx -> menuFor = song to ctx },
             addToPlaylist = { songs -> if (songs.isNotEmpty()) addToPlaylistSongs = songs },
             showMessage = { msg ->
@@ -305,12 +344,33 @@ private fun MainScaffold(vm: MusicViewModel, openPlayerRequest: MutableStateFlow
                     snackbar.showSnackbar(msg)
                 }
             },
-            selectTab = { navigator.selectTab(it) },
+            selectTab = { openTab(it) },
             openSleepTimer = { showSleep = true },
             openSpeed = { showSpeed = true },
             openVisualizer = { showVisualizer = true },
             openDecks = { showDecks = true },
+            openMore = { showMore = true },
         )
+    }
+    fun choose(item: MoreItem) {
+        when (item) {
+            MoreItem.SETTINGS -> navigator.push(Route.Settings)
+            MoreItem.DJ -> navigator.push(Route.Dj)
+            MoreItem.DECKS -> showDecks = true
+            MoreItem.CUSTOMIZE -> {
+                openTab(Tab.PLAYER)
+                UiStore.setEditing(true)
+            }
+            MoreItem.THEMES -> navigator.push(Route.Themes)
+            MoreItem.VISUALIZER -> showVisualizer = true
+            MoreItem.EQUALIZER -> navigator.push(Route.Equalizer)
+            MoreItem.SLEEP -> showSleep = true
+            MoreItem.SPEED -> showSpeed = true
+            MoreItem.RESCAN -> {
+                vm.refreshLibrary()
+                actions.showMessage("Rescanning your music…")
+            }
+        }
     }
     LaunchedEffect(actions) {
         if (com.cadence.player.CrashLog.takeNew()) {
@@ -322,6 +382,14 @@ private fun MainScaffold(vm: MusicViewModel, openPlayerRequest: MutableStateFlow
     BackHandler(enabled = navigator.canGoBack && !showVisualizer && !showDecks) { navigator.back() }
 
     androidx.compose.runtime.CompositionLocalProvider(LocalActions provides actions) {
+        val glow = uiConfig.theme.style == UiStyle.AFTERGLOW
+        val onPlayer = navigator.current == Route.TabRoot(Tab.PLAYER)
+        val song = vm.currentSong.collectAsStateWithLifecycle().value
+        val radio = vm.currentRadio.collectAsStateWithLifecycle().value
+        val mini = glow && (song != null || radio != null)
+        val barHeight = GLOW_TABS + if (mini) GLOW_MINI else 0.dp
+        SharedTransitionLayout(Modifier.fillMaxSize()) {
+        androidx.compose.runtime.CompositionLocalProvider(com.cadence.player.ui.glow.LocalCoverMotion provides if (glow) this else null) {
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
                 val stateHolder = rememberSaveableStateHolder()
@@ -329,7 +397,12 @@ private fun MainScaffold(vm: MusicViewModel, openPlayerRequest: MutableStateFlow
                     AnimatedContent(
                         targetState = navigator.current,
                         transitionSpec = {
-                            if (targetState is Route.TabRoot && initialState is Route.TabRoot) {
+                            val player = Route.TabRoot(Tab.PLAYER)
+                            if (glow && targetState == player) {
+                                (fadeIn(tween(260)) + slideInVertically(tween(320)) { it / 5 }) togetherWith fadeOut(tween(220))
+                            } else if (glow && initialState == player) {
+                                fadeIn(tween(260)) togetherWith (fadeOut(tween(220)) + slideOutVertically(tween(300)) { it / 5 })
+                            } else if (targetState is Route.TabRoot && initialState is Route.TabRoot) {
                                 fadeIn(tween(160)) togetherWith fadeOut(tween(90))
                             } else {
                                 (fadeIn(tween(220)) + slideInHorizontally(tween(240)) { it / 12 }) togetherWith
@@ -338,36 +411,40 @@ private fun MainScaffold(vm: MusicViewModel, openPlayerRequest: MutableStateFlow
                         },
                         label = "nav",
                     ) { route ->
-                        stateHolder.SaveableStateProvider(route.toString()) {
-                            RouteContent(route, vm, onBack = { navigator.back() })
+                        // Afterglow's bars float over the page, so every page but the player keeps clear of them.
+                        val room = if (glow && route != Route.TabRoot(Tab.PLAYER)) Modifier.navigationBarsPadding().padding(bottom = barHeight) else Modifier
+                        val pushed = glow && route is Route.TabRoot && route.tab != Tab.PLAYER && navigator.stack.firstOrNull() != route
+                        androidx.compose.runtime.CompositionLocalProvider(com.cadence.player.ui.glow.LocalCoverScope provides this) {
+                            Column(Modifier.fillMaxSize().then(room)) {
+                                if (pushed) {
+                                    com.cadence.player.ui.components.DetailTopBar((route as Route.TabRoot).tab.label, showTitle = true, onBack = { navigator.back() })
+                                }
+                                Box(Modifier.weight(1f).then(if (pushed) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
+                                    stateHolder.SaveableStateProvider(route.toString()) {
+                                        RouteContent(route, vm, onBack = { navigator.back() })
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                BottomTabs(
-                    tabs = uiConfig.tabs,
-                    selected = navigator.tab,
-                    onSelect = { navigator.selectTab(it) },
-                    onMore = { item ->
-                        when (item) {
-                            MoreItem.SETTINGS -> navigator.push(Route.Settings)
-                            MoreItem.DJ -> navigator.push(Route.Dj)
-                            MoreItem.DECKS -> showDecks = true
-                            MoreItem.CUSTOMIZE -> {
-                                navigator.selectTab(Tab.PLAYER)
-                                UiStore.setEditing(true)
-                            }
-                            MoreItem.THEMES -> navigator.push(Route.Themes)
-                            MoreItem.VISUALIZER -> showVisualizer = true
-                            MoreItem.EQUALIZER -> navigator.push(Route.Equalizer)
-                            MoreItem.SLEEP -> showSleep = true
-                            MoreItem.SPEED -> showSpeed = true
-                            MoreItem.RESCAN -> {
-                                vm.refreshLibrary()
-                                actions.showMessage("Rescanning your music…")
-                            }
+                if (!glow) BottomTabs(tabs = uiConfig.tabs, selected = navigator.tab, onSelect = { navigator.selectTab(it) }, onMore = { choose(it) })
+            }
+            if (glow) {
+                Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) {
+                    AnimatedVisibility(mini && !onPlayer, enter = fadeIn(tween(200, delayMillis = 80)), exit = fadeOut(tween(160))) {
+                        androidx.compose.runtime.CompositionLocalProvider(com.cadence.player.ui.glow.LocalCoverScope provides this) {
+                            com.cadence.player.ui.glow.MiniPlayer(vm, onOpen = { openTab(Tab.PLAYER) }, modifier = Modifier.padding(bottom = 4.dp))
                         }
-                    },
-                )
+                    }
+                    AnimatedVisibility(
+                        !onPlayer,
+                        enter = fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 2 },
+                        exit = fadeOut(tween(140)) + slideOutVertically(tween(220)) { it / 2 },
+                    ) {
+                        GlowTabs(uiConfig.tabs, navigator.tab, onSelect = { if (it == Tab.PLAYER) openTab(it) else navigator.selectTab(it) }, onMore = if (Tab.HOME in uiConfig.tabs) null else ({ showMore = true }))
+                    }
+                }
             }
 
             SnackbarHost(
@@ -375,7 +452,7 @@ private fun MainScaffold(vm: MusicViewModel, openPlayerRequest: MutableStateFlow
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = 76.dp),
+                    .padding(bottom = if (glow && onPlayer) 92.dp else if (glow) barHeight + 4.dp else 76.dp),
             ) { data ->
                 Snackbar(
                     data,
@@ -386,6 +463,8 @@ private fun MainScaffold(vm: MusicViewModel, openPlayerRequest: MutableStateFlow
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
+        }
+        }
         }
 
         AnimatedVisibility(visible = showVisualizer, enter = fadeIn(tween(400)), exit = fadeOut(tween(300))) {
@@ -403,6 +482,22 @@ private fun MainScaffold(vm: MusicViewModel, openPlayerRequest: MutableStateFlow
         }
         if (showSleep) SleepTimerSheet(vm, onDismiss = { showSleep = false })
         if (showSpeed) SpeedSheet(vm, onDismiss = { showSpeed = false })
+        if (showMore) {
+            com.cadence.player.ui.sheets.CadenceSheet(onDismiss = { showMore = false }) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
+                    MoreItem.entries.forEach { item ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { showMore = false; choose(item) }.padding(horizontal = 24.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(item.icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(23.dp))
+                            Spacer(Modifier.width(18.dp))
+                            Text(item.label, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -412,7 +507,9 @@ private fun RouteContent(route: Route, vm: MusicViewModel, onBack: () -> Unit) {
         is Route.TabRoot -> when (route.tab) {
             Tab.HOME -> HomeDashboard(vm)
             Tab.QUEUE -> QueueScreen(vm)
-            Tab.PLAYER -> PlayerScreen(vm)
+            Tab.PLAYER -> PlayerScreen(vm, onClose = onBack)
+            Tab.LIBRARY -> com.cadence.player.ui.glow.GlowLibrary(vm)
+            Tab.DJ -> DjScreen(vm, onBack)
             Tab.FOLDERS -> FoldersScreen(vm)
             Tab.ALBUMS -> AlbumsScreen(vm)
             Tab.ARTISTS -> ArtistsScreen(vm)
@@ -527,12 +624,45 @@ private fun BottomTabs(tabs: List<Tab>, selected: Tab, onSelect: (Tab) -> Unit, 
     }
 }
 
+/** Afterglow's tab bar: a few big tabs that say what they are. */
+@Composable
+private fun GlowTabs(tabs: List<Tab>, selected: Tab, onSelect: (Tab) -> Unit, onMore: (() -> Unit)?) {
+    val accent = MaterialTheme.colorScheme.primary
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val labels = tabs.size + (if (onMore != null) 1 else 0) <= 6
+    Row(Modifier.fillMaxWidth().height(GLOW_TABS).padding(horizontal = 6.dp)) {
+        @Composable
+        fun item(icon: ImageVector, label: String, on: Boolean, onClick: () -> Unit) {
+            val tint by animateColorAsState(if (on) Color.White else com.cadence.player.ui.glow.Glow.Quiet, label = "tab")
+            val pill by animateColorAsState(if (on) accent.copy(alpha = 0.26f) else Color.Transparent, label = "pill")
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Box(Modifier.height(32.dp).width(if (labels) 56.dp else 40.dp).clip(CircleShape).background(pill), contentAlignment = Alignment.Center) {
+                    Icon(icon, if (labels) null else label, tint = if (on) lerp(accent, Color.White, 0.3f) else tint, modifier = Modifier.size(22.dp))
+                }
+                if (labels) Text(label, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp), color = tint, maxLines = 1, modifier = Modifier.padding(top = 3.dp))
+            }
+        }
+        tabs.forEach { tab -> item(tab.icon, tab.label, tab == selected) { onSelect(tab) } }
+        if (onMore != null) item(LineIcons.MoreHorizontal, "More", false, onMore)
+    }
+}
+
 /** One tab icon in the current style. */
 @Composable
 private fun TabGlyph(tab: Tab, selected: Boolean, uiStyle: com.cadence.player.ui.theme.UiStyle, accent: Color, onAccent: Color) {
     val idle = Color(0xFF6E6E6E)
     when (uiStyle) {
-        com.cadence.player.ui.theme.UiStyle.MINIMAL -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        com.cadence.player.ui.theme.UiStyle.AFTERGLOW, com.cadence.player.ui.theme.UiStyle.MINIMAL -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
             val tint by animateColorAsState(if (selected) CadenceColors.TextPrimary else idle, label = "tabTint")
             Icon(tab.icon, contentDescription = tab.label, tint = tint, modifier = Modifier.size(23.dp))
             Spacer(Modifier.height(6.dp))

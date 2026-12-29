@@ -333,6 +333,7 @@ fun MinimalButton(
     val accent = MaterialTheme.colorScheme.primary
     val onAccent = MaterialTheme.colorScheme.onPrimary
     val color = when (uiStyle) {
+        com.cadence.player.ui.theme.UiStyle.AFTERGLOW -> if (primary) Color(0xFF0B1120) else CadenceColors.TextPrimary
         com.cadence.player.ui.theme.UiStyle.MINIMAL -> if (primary) CadenceColors.TextPrimary else CadenceColors.TextSecondary
         com.cadence.player.ui.theme.UiStyle.NEON -> if (primary) accent else CadenceColors.TextPrimary
         com.cadence.player.ui.theme.UiStyle.SOLID -> if (primary) onAccent else CadenceColors.TextPrimary
@@ -340,6 +341,9 @@ fun MinimalButton(
         com.cadence.player.ui.theme.UiStyle.HIFI -> if (primary) Color(0xFFFFB020) else Color(0xFFBDBDBD)
     }
     val styled = when (uiStyle) {
+        com.cadence.player.ui.theme.UiStyle.AFTERGLOW -> Modifier
+            .clip(RoundedCornerShape(23.dp))
+            .background(if (primary) Color.White else Color.White.copy(alpha = 0.12f))
         com.cadence.player.ui.theme.UiStyle.MINIMAL -> Modifier
             .clip(RoundedCornerShape(4.dp))
             .border(1.dp, if (primary) CadenceColors.TextPrimary else CadenceColors.Outline, RoundedCornerShape(4.dp))
@@ -361,7 +365,7 @@ fun MinimalButton(
         // One line, always: a label that doesn't fit gets a little smaller instead of breaking a word.
         var scale by remember(label, base) { mutableFloatStateOf(1f) }
         Text(
-            label.uppercase(),
+            if (uiStyle == com.cadence.player.ui.theme.UiStyle.AFTERGLOW) label else label.uppercase(),
             style = base.copy(fontSize = base.fontSize * scale),
             color = color,
             maxLines = 1,
@@ -382,7 +386,7 @@ fun MinimalButton(
         ) {
             Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(20.dp))
             Spacer(Modifier.height(7.dp))
-            text(MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.2.sp))
+            text(MaterialTheme.typography.labelMedium.let { if (uiStyle == com.cadence.player.ui.theme.UiStyle.AFTERGLOW) it else it.copy(letterSpacing = 1.2.sp) })
         }
         return
     }
@@ -399,7 +403,7 @@ fun MinimalButton(
             Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(10.dp))
         }
-        text(MaterialTheme.typography.labelLarge.copy(letterSpacing = 1.6.sp))
+        text(MaterialTheme.typography.labelLarge.let { if (uiStyle == com.cadence.player.ui.theme.UiStyle.AFTERGLOW) it else it.copy(letterSpacing = 1.6.sp) })
     }
 }
 

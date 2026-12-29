@@ -104,14 +104,14 @@ enum class AccentSource(val label: String) {
 }
 
 data class ThemeConfig(
-    val name: String = "Mono",
+    val name: String = "Afterglow",
     val backdrop: Backdrop = Backdrop.AMOLED,
-    val accentSource: AccentSource = AccentSource.FIXED,
+    val accentSource: AccentSource = AccentSource.ARTWORK,
     /** ARGB used when [accentSource] is FIXED. */
-    val accent: Long = 0xFFFFFFFF,
+    val accent: Long = 0xFFFFB08F,
     val author: String = "Cadence",
-    /** Button and control style (Minimal, Neon, Solid, Glass, Hi-Fi). */
-    val style: com.cadence.player.ui.theme.UiStyle = com.cadence.player.ui.theme.UiStyle.MINIMAL,
+    /** The look: Afterglow, or one of the classic button styles (Minimal, Neon, Solid, Glass, Hi-Fi). */
+    val style: com.cadence.player.ui.theme.UiStyle = com.cadence.player.ui.theme.UiStyle.AFTERGLOW,
 )
 
 /** Home dashboard widgets. */
@@ -144,12 +144,15 @@ data class UiConfig(
     val preset: LayoutPreset = LayoutPreset.STANDARD,
     val player: List<Block> = Presets.player(LayoutPreset.STANDARD),
     val home: List<Widget> = Presets.home(),
-    val tabs: List<Tab> = Presets.defaultTabs,
+    val tabs: List<Tab> = Presets.glowTabs,
     val gestures: Map<Gesture, GestureAction> = Presets.gestures(LayoutPreset.STANDARD),
     val theme: ThemeConfig = ThemeConfig(),
 )
 
 object Presets {
+    /** The five labelled tabs of the Afterglow look. */
+    val glowTabs = listOf(Tab.HOME, Tab.LIBRARY, Tab.PLAYER, Tab.DJ, Tab.SEARCH)
+    /** The classic icon bar. */
     val defaultTabs = listOf(Tab.HOME, Tab.QUEUE, Tab.PLAYER, Tab.FOLDERS, Tab.ALBUMS, Tab.ARTISTS, Tab.PLAYLISTS, Tab.RADIO, Tab.SEARCH)
 
     private val standardActions = listOf(PlayerButton.FAVORITE, PlayerButton.INFO, PlayerButton.ADD, PlayerButton.MORE, PlayerButton.SLEEP, PlayerButton.REPEAT, PlayerButton.SHUFFLE)
@@ -315,6 +318,11 @@ object UiStore {
         val p = context.getSharedPreferences("ui_config", Context.MODE_PRIVATE)
         prefs = p
         p.getString("config", null)?.let { json -> fromJson(json)?.let { _config.value = it } }
+        if (!p.getBoolean("afterglow", false)) {
+            // 1.9 brings the Afterglow look. The older styles stay available under Themes & layout.
+            p.edit().putBoolean("afterglow", true).apply()
+            if (p.contains("config")) setTheme(ThemeConfig())
+        }
     }
 
     fun update(transform: (UiConfig) -> UiConfig) {
@@ -388,7 +396,16 @@ object UiStore {
     }
     fun moveTab(from: Int, to: Int) = update { it.copy(tabs = it.tabs.moved(from, to)) }
     fun setGesture(g: Gesture, a: GestureAction) = update { it.copy(gestures = it.gestures + (g to a)) }
-    fun setTheme(t: ThemeConfig) = update { it.copy(theme = t) }
+    fun setTheme(t: ThemeConfig) = update { c ->
+        val glow = com.cadence.player.ui.theme.UiStyle.AFTERGLOW
+        // Each look has its own tab bar; a bar the user has changed stays as it is.
+        val tabs = when {
+            t.style == glow && c.theme.style != glow -> Presets.glowTabs
+            t.style != glow && c.tabs == Presets.glowTabs -> Presets.defaultTabs
+            else -> c.tabs
+        }
+        c.copy(theme = t, tabs = tabs)
+    }
 
     // ---- JSON (also used for sharing themes) ----
 
@@ -421,14 +438,14 @@ object UiStore {
         val d = ThemeConfig()
         val accent = o.optString("accent").removePrefix("#").let { hex ->
             runCatching { (if (hex.length == 6) "FF$hex" else hex).toLong(16) }.getOrNull()
-        } ?: d.accent
+        } ?: 0xFFFFFFFF
         return ThemeConfig(
             name = o.optString("name", d.name),
             author = o.optString("author", d.author),
             backdrop = enumOr(o.optString("backdrop"), d.backdrop),
-            accentSource = enumOr(o.optString("accentSource"), d.accentSource),
+            accentSource = enumOr(o.optString("accentSource"), AccentSource.FIXED),
             accent = accent,
-            style = enumOr(o.optString("style"), d.style),
+            style = enumOr(o.optString("style"), com.cadence.player.ui.theme.UiStyle.MINIMAL),
         )
     }
 

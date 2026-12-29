@@ -32,8 +32,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/** The five button/control styles from the design canvas. */
+/** The button/control styles from the design canvas. Afterglow is a whole look of its own. */
 enum class UiStyle(val label: String, val description: String, val defaultAccent: Long) {
+    AFTERGLOW("Afterglow", "Your album art glowing behind soft, rounded screens", 0xFFFFB08F),
     MINIMAL("Minimal", "Mono white, hairline outlines", 0xFFFFFFFF),
     NEON("Neon", "Glowing outlines on black", 0xFF5BE08C),
     SOLID("Solid", "Bold filled buttons, rounded squares", 0xFF5BE08C),
@@ -51,6 +52,7 @@ private val Amber = Color(0xFFFFB020)
 /** Corner radius of album art in the current style. */
 @Composable
 fun artShape(): Shape = when (LocalUiStyle.current) {
+    UiStyle.AFTERGLOW -> RoundedCornerShape(16.dp)
     UiStyle.MINIMAL -> RoundedCornerShape(2.dp)
     UiStyle.NEON -> RoundedCornerShape(14.dp)
     UiStyle.SOLID -> RoundedCornerShape(20.dp)
@@ -88,6 +90,13 @@ fun StyledPlayButton(playing: Boolean, buffering: Boolean, size: Dp, onClick: ()
     val onAccent = MaterialTheme.colorScheme.onPrimary
     val iconSize = size * 0.375f
     when (style) {
+        UiStyle.AFTERGLOW -> Box(
+            Modifier.size(size).clip(CircleShape).background(Color.White).clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(if (playing) LineIcons.PauseFilled else LineIcons.PlayFilled, if (playing) "Pause" else "Play", tint = Color(0xFF0B1120), modifier = Modifier.size(size * 0.45f))
+            if (buffering) CircularProgressIndicator(Modifier.size(size), color = accent, strokeWidth = 2.dp)
+        }
         UiStyle.MINIMAL -> Box(
             Modifier.size(size).clip(CircleShape).border(1.5.dp, CadenceColors.TextPrimary, CircleShape).clickable(onClick = onClick),
             contentAlignment = Alignment.Center,
@@ -167,6 +176,10 @@ fun StyledIconButton(
     val accent = MaterialTheme.colorScheme.primary
     val onAccent = MaterialTheme.colorScheme.onPrimary
     when (style) {
+        UiStyle.AFTERGLOW -> Box(
+            Modifier.size(size).clip(CircleShape).clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) { Icon(icon, description, tint = if (active) accent else Color.White, modifier = Modifier.size(iconSize)) }
         UiStyle.MINIMAL -> {
             val color by animateColorAsState(if (active || emphasis) CadenceColors.TextPrimary else Color(0xFF8C8C8C), label = "min")
             Column(

@@ -81,6 +81,21 @@ def tap_text(label, tries=4, last=False):
     return False
 
 
+def tap_first(*labels, **kw):
+    """Taps the first of these that is on screen (labels differ between versions)."""
+    for label in labels:
+        for n in nodes():
+            if label.lower() in (n[0].lower(), n[1].lower()):
+                tap(n[2], n[3], 1.5)
+                return True
+    say("  could not find any of: " + ", ".join(labels))
+    return False
+
+
+def open_menu():
+    return tap_first("Menu and settings", "More")
+
+
 def deck_xy(x, y):
     """Position in the 844×390 DJ layout → pixels."""
     w, h = max(size), min(size)
@@ -144,7 +159,7 @@ for label, apk in APKS:
     shot(f"{label}-1-home")
     if not alive("start"):
         continue
-    tap_text("More")
+    open_menu()
     shot(f"{label}-2-menu")
     if not tap_text("DJ decks"):
         continue
@@ -189,14 +204,18 @@ for label, apk in APKS:
     measure("both decks paused", 10)
     deck_tap(21, 21, 3)             # close the decks
     shot(f"{label}-7-after-decks")
-    tap_text("More"); tap_text("Auto DJ"); time.sleep(2)
+    open_menu(); tap_text("Auto DJ"); time.sleep(2)
     shot(f"{label}-8-auto-dj")
     alive("Auto DJ")
     sh("shell", "input", "keyevent", "4"); time.sleep(1)
-    tap_text("Home", last=True); tap_text("Shuffle"); time.sleep(4)   # plays and opens the player
+    tap_text("Home", last=True)
+    tap_first("Shuffle all", "Shuffle"); time.sleep(4)
+    if any(n[0] == "Library" for n in nodes()):
+        for tab in ("Home", "Library", "DJ", "Search"):
+            tap_text(tab, last=True); shot(f"{label}-9-{tab.lower()}")
+        tap_text("Player", last=True); time.sleep(2)
     shot(f"{label}-9-player")
     measure("player screen, playing")
-    tap_text("Now playing", tries=1, last=True)
     if alive("player"):
         finished.append(label)
     sh("shell", "am", "force-stop", PKG)
