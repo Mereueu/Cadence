@@ -61,6 +61,23 @@ class DjFxProcessor : BaseAudioProcessor() {
         stemMode = 0
     }
 
+    /** Takes over every setting of [other], so both sound the same. */
+    fun copyFrom(other: DjFxProcessor) {
+        highPassHz = other.highPassHz
+        lowPassHz = other.lowPassHz
+        bassKill = other.bassKill
+        echoWet = other.echoWet
+        echoDelayMs = other.echoDelayMs
+        echoFeedback = other.echoFeedback
+        dryGain = other.dryGain
+        gain = other.gain
+        eqLowDb = other.eqLowDb
+        eqMidDb = other.eqMidDb
+        eqHighDb = other.eqHighDb
+        stemMode = other.stemMode
+        level = other.level
+    }
+
     private val isNeutral: Boolean
         get() = highPassHz <= 20f && lowPassHz >= 19000f && bassKill <= 0.001f && echoWet <= 0.001f && dryGain >= 0.999f && gain >= 0.999f &&
             eqOff(eqLowDb) && eqOff(eqMidDb) && eqOff(eqHighDb) && level >= 0.999f && stemMode == 0

@@ -3,7 +3,7 @@
 An offline music player and DJ app for Android, built with Jetpack Compose and Media3.
 Your music never leaves your phone. The app has no ads, no account and no tracking.
 
-**Current version: 1.8.0**
+**Current version: 1.8.1**
 
 ---
 
@@ -45,6 +45,7 @@ A full-screen, landscape two-deck setup in a **Neon Club** style, laid out like 
 | Deck info | Title and artist (tap to load), tempo with pitch %, **key in its Camelot colour** with a dot showing how well it mixes with the other deck, a **phrase countdown** (e.g. "DROP 7.3" bars.beats to the next drop), and remaining time that flashes red in the last 30 seconds |
 | Waveforms | Two large waveforms drawn like the Auto DJ screen (lows in the middle, mids and highs outside, 8-bar phrase lines), stacked on the same time scale with a **phase meter** between them so you can see the beats line up. **CLEAN** white or rekordbox-style **3-band colours** (blue lows, orange mids, white highs), hot-cue flags, loop region and memory cue. **Pinch to zoom**, double-tap to reset, drag to nudge (playing) or scrub (paused). Drawn from 100 slices a second, so single kicks and hats stay sharp when zoomed in. Above and below, a phrase-coloured overview of the whole track; tap it to jump |
 | Decks | Jog wheels with spinning artwork, a position ring with loop arc and cue marker that flashes red near the end. Turn a jog while playing to nudge, while paused to scrub. Play, CUE (CDJ-style), pitch fader (±4 / 8 / 16 %) and SYNC (tempo + beat phase). A synced deck **stays locked** to the other one until you touch its jog, waveform or pitch, and SYNC also matches half and double tempo (e.g. 87 with 174 BPM) |
+| Scratching | With **VINYL** on, the platter behaves like a record: touch it and the sound stops, move it and the song plays forwards or backwards at the speed of your hand, let go and it spins back up. A hard flick back gives a **backspin**. The rim still nudges. With **slip** on, letting go returns to where the song would have been. Scratches go through the deck's EQ, filter, echo and faders |
 | Performance pads | 8 pads per deck with five modes: **Hot Cue** (A–H, saved per song; set automatically and labelled by phrase: START, BUILD, DROP, BREAK, OUTRO), **Beat Loop** (¼ to 32 beats), **Beat Jump** (±1, 4, 16, 32), **Roll** (1/16 to 8, with slip) and **Key Shift** (−3 to +3, original, match) |
 | Loops | **Seamless, sample-accurate loops** that stay on the beat of a synced deck: no gap on repeat and no drift. CDJ-style auto loop (½ · LOOP n · ×2). Without slip, leaving a loop plays on from where you are; with slip, it jumps to where the track would have been |
 | Modern features | **Key sync** (press again for the original key), **slip mode**, **quantize**, a **smart crossfader** (swaps bass and filters the outgoing deck) and a **cut** curve for scratch-style mixing |

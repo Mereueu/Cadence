@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.os.SystemClock
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -11,6 +12,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -197,8 +200,10 @@ fun DjDeckScreen(vm: MusicViewModel, onClose: () -> Unit) {
     LaunchedEffect(Unit) {
         while (true) withFrameNanos { now ->
             val s = ManualDj.state.value
-            clockA.frame(now, ManualDj.positionMs(Side.A), s.a.playing, s.a.speed)
-            clockB.frame(now, ManualDj.positionMs(Side.B), s.b.playing, s.b.speed)
+            if (s.a.scratching) clockA.follow(now, ManualDj.positionMs(Side.A))
+            else clockA.frame(now, ManualDj.positionMs(Side.A), s.a.playing, s.a.speed)
+            if (s.b.scratching) clockB.follow(now, ManualDj.positionMs(Side.B))
+            else clockB.frame(now, ManualDj.positionMs(Side.B), s.b.playing, s.b.speed)
         }
     }
     var loadFor by remember { mutableStateOf<Side?>(null) }
@@ -763,7 +768,8 @@ private fun Deck(sc: Sc, side: Side, d: ManualDj.Deck, pitchRange: Int, vm: Musi
     val center = @Composable {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(sc.d(6))) {
             Jog(side, d, vm, clock, sc.d(146))
-            Row(horizontalArrangement = Arrangement.spacedBy(sc.d(12))) {
+            Row(horizontalArrangement = Arrangement.spacedBy(sc.d(8)), verticalAlignment = Alignment.CenterVertically) {
+                Toggle(sc, "VINYL", d.vinyl, acc, sc.d(44)) { ManualDj.toggleVinyl(side) }
                 RoundButton(sc, sc.d(36), Gold, { ManualDj.cue(side) }) {
                     Text("CUE", color = Gold, fontSize = sc.s(9.5), fontWeight = FontWeight.Bold)
                 }
@@ -792,6 +798,9 @@ private fun RoundButton(sc: Sc, size: Dp, color: Color, onClick: () -> Unit, con
     ) { content() }
 }
 
+/** The part of the jog wheel that is the record; outside it is the rim, which nudges. */
+private const val PLATTER = 0.84f
+
 @Composable
 private fun Jog(side: Side, d: ManualDj.Deck, vm: MusicViewModel, clock: PlayheadClock, size: Dp) {
     val acc = accent(side)
@@ -811,22 +820,44 @@ private fun Jog(side: Side, d: ManualDj.Deck, vm: MusicViewModel, clock: Playhea
         Modifier
             .size(size)
             .pointerInput(side) {
-                var last = 0f
                 fun angleOf(o: Offset) = Math.toDegrees(atan2((o.y - this.size.height / 2f).toDouble(), (o.x - this.size.width / 2f).toDouble())).toFloat()
-                detectDragGestures(
-                    onDragStart = { o -> last = angleOf(o); touching = true },
-                    onDragEnd = { touching = false },
-                    onDragCancel = { touching = false },
-                    onDrag = { change, _ ->
-                        change.consume()
-                        val now = angleOf(change.position)
+                awaitEachGesture {
+                    // React on contact, not after a drag has been recognised: a record stops when touched.
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    val radius = this.size.width / 2f
+                    val middle = Offset(radius, this.size.height / 2f)
+                    val fromCentre = (down.position - middle).getDistance() / radius
+                    val scratching = fromCentre < PLATTER && ManualDj.scratchStart(side)
+                    // Touch times and the sound engine's clock can differ; measure how far once.
+                    val offsetNs = System.nanoTime() - SystemClock.uptimeMillis() * 1_000_000L
+                    touching = true
+                    var last = angleOf(down.position)
+                    fun turnTo(o: Offset, timeMs: Long) {
+                        // Right at the centre a tiny move is a huge angle: ignore it.
+                        if ((o - middle).getDistance() < radius * 0.1f) return
+                        val now = angleOf(o)
                         var delta = now - last
                         if (delta > 180f) delta -= 360f
                         if (delta < -180f) delta += 360f
                         last = now
-                        ManualDj.jog(side, delta)
-                    },
-                )
+                        if (scratching) ManualDj.scratchMove(side, delta, timeMs * 1_000_000L + offsetNs) else ManualDj.jog(side, delta)
+                    }
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            // Phones report several finger positions per screen refresh; use them all.
+                            change.historical.forEach { turnTo(it.position, it.uptimeMillis) }
+                            turnTo(change.position, change.uptimeMillis)
+                            change.consume()
+                        }
+                    } finally {
+                        touching = false
+                        if (scratching) ManualDj.scratchEnd(side)
+                    }
+                }
             },
         contentAlignment = Alignment.Center,
     ) {

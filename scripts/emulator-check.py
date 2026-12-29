@@ -173,6 +173,15 @@ for label, apk in APKS:
     shot(f"{label}-6-still-looping")
     deck_tap(580, 357, 2)
     alive("looping")
+    # Scratch deck A: hold, pull back, let go. The deck must carry on by itself afterwards.
+    for (sx, sy), (ex, ey), ms in (((92, 225), (142, 225), 500), ((142, 225), (92, 225), 400)):
+        sh("shell", "input", "swipe", *[str(int(v)) for v in (*deck_xy(sx, sy), *deck_xy(ex, ey))], str(ms))
+    shot(f"{label}-6b-scratched")
+    time.sleep(3)
+    for l in sh("logcat", "-d", "-v", "brief", "CadenceDj:I", "*:S").splitlines():
+        if "scratch" in l:
+            say("  " + l.split("): ", 1)[-1])
+    alive("scratching")
     deck_tap(141, 361); deck_tap(751, 361, 2)   # pause both
     measure("both decks paused", 10)
     deck_tap(21, 21, 3)             # close the decks

@@ -3,6 +3,7 @@ package com.cadence.player.playback
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
 import androidx.media3.common.C
@@ -12,7 +13,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.cadence.player.audio.AnalysisManager
+import com.cadence.player.audio.HandTracker
 import com.cadence.player.audio.LiveAudio
+import com.cadence.player.audio.PcmCache
+import com.cadence.player.audio.ScratchEngine
+import com.cadence.player.audio.ScratchVoice
 import com.cadence.player.audio.TrackAnalysis
 import com.cadence.player.data.Song
 import kotlin.math.PI
@@ -45,6 +50,11 @@ import org.json.JSONObject
 object ManualDj {
 
     enum class Side { A, B }
+
+    /** Inaudible, but not zero: some phones mute every player when one is at exactly 0. */
+    private const val SILENT = 0.0005f
+    /** Typical time for the player to start again at a new place. */
+    private const val HANDOVER_MS = 140
 
     const val CUE_COUNT = 8
     private val NO_CUES: List<Long?> = List(CUE_COUNT) { null }
@@ -98,6 +108,10 @@ object ManualDj {
         /** True while the hot cues shown were placed automatically from the phrase analysis. */
         val autoCues: Boolean = false,
         val rolling: Boolean = false,
+        /** Vinyl mode: touching the platter scratches. Off: the whole wheel only nudges. */
+        val vinyl: Boolean = true,
+        /** True while the record is under a hand, or still spinning back after one. */
+        val scratching: Boolean = false,
     )
 
     @Immutable
@@ -155,7 +169,151 @@ object ManualDj {
     private fun loopSink(side: Side) = if (side == Side.A) Decks.loopA else Decks.loopB
 
     /** Where the deck is in its song right now. Cheap; meant to be read once per frame. */
-    fun positionMs(side: Side): Long = player(side)?.currentPosition ?: 0L
+    fun positionMs(side: Side): Long =
+        if (scratches[side] != null) (voice(side)!!.positionAt(System.nanoTime()) * 1000).toLong() else player(side)?.currentPosition ?: 0L
+
+    // ------------------------------------------------------------------ scratching
+
+    private enum class Phase { HELD, SPINNING, HANDOVER }
+
+    /** One scratch, from the touch until the normal player has taken over again. */
+    private class Scratch(var playAfter: Boolean, var position: Double) {
+        var phase = Phase.HELD
+        val hand = HandTracker()
+        var target = 0L
+        var since = 0L
+    }
+
+    private var engine: ScratchEngine? = null
+    private val pcm = mutableMapOf<Side, PcmCache>()
+    private val scratches = mutableMapOf<Side, Scratch?>(Side.A to null, Side.B to null)
+    private fun voice(side: Side): ScratchVoice? = engine?.let { if (side == Side.A) it.voiceA else it.voiceB }
+
+    fun toggleVinyl(side: Side) {
+        decks[side] = decks[side]!!.copy(vinyl = !decks[side]!!.vinyl)
+    }
+
+    /**
+     * A hand lands on the platter. Returns false when this can't scratch (vinyl mode off, or the
+     * song isn't decoded yet); the wheel then nudges and searches instead.
+     */
+    fun scratchStart(side: Side): Boolean {
+        val d = decks[side] ?: return false
+        val p = player(side) ?: return false
+        val v = voice(side) ?: return false
+        if (!d.vinyl || d.songId == null || engine?.alive != true) return false
+        val now = System.nanoTime()
+        val again = scratches[side]
+        val at = if (again != null) v.positionAt(now) else p.currentPosition / 1000.0
+        val source = pcm[side]?.at(d.songId, (at * 1000).toLong())
+        if (source == null) {
+            if (again != null) endScratch(side)
+            note = "Getting this song ready to scratch, one moment"
+            return false
+        }
+        val playing = again?.playAfter ?: p.isPlaying
+        val s = Scratch(playing, at)
+        s.hand.start(at, now)
+        v.touch(source, at, if (again != null) v.speed else if (playing) p.playbackParameters.speed.toDouble() else 0.0, now, fresh = again == null)
+        scratches[side] = s
+        // The player runs on silently underneath: with slip it is where the track would have been.
+        p.volume = SILENT
+        return true
+    }
+
+    /** The hand turned the platter by [degrees]; [timeNs] is when the finger was there. */
+    fun scratchMove(side: Side, degrees: Float, timeNs: Long) {
+        val s = scratches[side] ?: return
+        if (s.phase != Phase.HELD) return
+        val end = ((decks[side]!!.durationMs - 20) / 1000.0).coerceAtLeast(0.0)
+        s.position = (s.position + degrees / 360.0 * ScratchVoice.SECONDS_PER_TURN).coerceIn(0.0, end)
+        voice(side)?.move(s.position, s.hand.add(s.position, timeNs), timeNs)
+    }
+
+    fun scratchEnd(side: Side) {
+        val s = scratches[side] ?: return
+        if (s.phase != Phase.HELD) return
+        val d = decks[side]!!
+        if (d.slip && s.playAfter && player(side)?.isPlaying == true) {
+            // Slip: straight back to where the track would have been.
+            endScratch(side)
+        } else {
+            voice(side)?.release(if (s.playAfter) steadySpeed(side) else 0.0)
+            s.phase = Phase.SPINNING
+        }
+    }
+
+    /** Another control was pressed: put the player where the record is and carry on from there. */
+    private fun finishScratchNow(side: Side) {
+        val s = scratches[side] ?: return
+        val p = player(side) ?: return
+        val v = voice(side) ?: return
+        if (s.phase != Phase.HANDOVER && !(decks[side]!!.slip && p.isPlaying)) {
+            dropLoop(side)
+            p.seekTo((v.positionAt(System.nanoTime()) * 1000).toLong())
+        }
+        if (s.playAfter != p.playWhenReady) { if (s.playAfter) p.play() else p.pause() }
+        endScratch(side)
+    }
+
+    private fun steadySpeed(side: Side): Double = 1.0 + decks[side]!!.pitch * range / 100.0
+
+    /** Back to the normal player as it is now. */
+    private fun endScratch(side: Side) {
+        if (scratches[side] == null) return
+        scratches[side] = null
+        voice(side)?.finish(0.04)
+        player(side)?.volume = 1f
+        smoothers[side]!!.reset()
+        lockHoldUntil[side] = SystemClock.elapsedRealtime() + 350
+    }
+
+    /** Moves a finished scratch over to the normal player without a gap. */
+    private fun updateScratch(side: Side, p: ExoPlayer, now: Long) {
+        val s = scratches[side] ?: return
+        val v = voice(side)
+        if (v == null || engine?.alive != true) {
+            p.seekTo((s.position * 1000).toLong())
+            if (!s.playAfter) p.pause()
+            endScratch(side)
+            return
+        }
+        val speed = steadySpeed(side)
+        when (s.phase) {
+            // Don't let the silent player underneath run into the next song.
+            Phase.HELD -> if (p.isPlaying && p.duration != C.TIME_UNSET && p.duration - p.currentPosition < 1500) p.pause()
+            Phase.SPINNING -> {
+                v.playSpeed = if (s.playAfter) speed else 0.0
+                if (!v.settled) return
+                val at = v.positionAt(System.nanoTime()) * 1000
+                dropLoop(side)
+                if (s.playAfter) {
+                    // Getting the player going at the new place takes a moment; the record plays on meanwhile.
+                    s.target = (at + HANDOVER_MS * speed).toLong().coerceIn(0L, (decks[side]!!.durationMs - 100).coerceAtLeast(0L))
+                    p.seekTo(s.target)
+                    if (!p.playWhenReady) p.play()
+                    s.phase = Phase.HANDOVER
+                    s.since = now
+                } else {
+                    p.pause()
+                    p.seekTo(at.roundToLong())
+                    endScratch(side)
+                }
+            }
+            Phase.HANDOVER -> {
+                v.playSpeed = speed
+                val running = p.isPlaying && p.currentPosition > s.target + 30
+                if (running || now - s.since > 1500) {
+                    // Line the record up with what is coming out of the player, then fade across.
+                    val player = p.currentPosition + (engine?.latencyMs ?: 40.0) * speed
+                    Log.i("CadenceDj", "scratch over: player ready after ${now - s.since} ms, moved ${"%.0f".format(player - v.positionAt(System.nanoTime()) * 1000)} ms to line up, output delay ${"%.0f".format(engine?.latencyMs ?: 0.0)} ms")
+                    if (running) v.align(player / 1000.0)
+                    endScratch(side)
+                    if (!s.playAfter) p.pause()
+                }
+            }
+        }
+    }
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -168,6 +326,10 @@ object ManualDj {
         decks[Side.B] = decks[Side.B]!!.copy(volume = 1f)
         crossfader = if (AutoDj.playerB?.isPlaying == true) 0.5f else 0f
         note = null
+        val app = context.applicationContext
+        // With the app's equalizer on, scratches go through it too (a little slower on some phones).
+        engine = ScratchEngine(app, if (AudioEffects.state.value.enabled) a?.audioSessionId ?: 0 else 0)
+        for (side in Side.entries) pcm.getOrPut(side) { PcmCache(app) }.request(decks[side]!!.songId)
         // Keep recent audio so loops can start on a beat that has already played.
         Decks.loopA?.setRecording(true)
         Decks.loopB?.setRecording(true)
@@ -190,6 +352,12 @@ object ManualDj {
         if (!_state.value.active) return
         loop?.cancel()
         loop = null
+        for (side in Side.entries) {
+            finishScratchNow(side)
+            pcm[side]?.clear()
+        }
+        engine?.close()
+        engine = null
         for (side in Side.entries) {
             loopSink(side)?.exitLoop(slip = true)
             loopSink(side)?.setRecording(false)
@@ -229,6 +397,8 @@ object ManualDj {
 
     fun load(side: Side, song: Song) {
         val p = player(side) ?: return
+        endScratch(side)
+        pcm[side]?.request(song.id)
         dropLoop(side)
         if (side == Side.A) {
             // Keep the queue: put the song right after the current one and jump to it, paused.
@@ -274,6 +444,11 @@ object ManualDj {
     fun togglePlay(side: Side) {
         val p = player(side) ?: return
         if (decks[side]?.songId == null) return
+        scratches[side]?.let { s ->
+            // Under a hand: this decides what happens once it lets go.
+            s.playAfter = !s.playAfter
+            return
+        }
         if (p.isPlaying) p.pause() else {
             if (p.playbackState == Player.STATE_IDLE) p.prepare()
             if (p.playbackState == Player.STATE_ENDED) p.seekTo(decks[side]!!.cueMs)
@@ -285,7 +460,9 @@ object ManualDj {
     fun cue(side: Side) {
         val p = player(side) ?: return
         val d = decks[side] ?: return
-        if (p.isPlaying) {
+        val playing = scratches[side]?.playAfter ?: p.isPlaying
+        finishScratchNow(side)
+        if (playing) {
             dropLoop(side)
             p.pause()
             p.seekTo(d.cueMs)
@@ -300,6 +477,7 @@ object ManualDj {
     fun seek(side: Side, ms: Long) {
         val p = player(side) ?: return
         val d = decks[side] ?: return
+        finishScratchNow(side)
         dropLoop(side)
         p.seekTo(ms.coerceIn(0L, (d.durationMs - 100).coerceAtLeast(0L)))
     }
@@ -329,6 +507,7 @@ object ManualDj {
         val other = if (side == Side.A) Side.B else Side.A
         val me = analysis(side)
         val them = analysis(other)
+        finishScratchNow(side)
         val po = player(other)
         val pm = player(side)
         if (me == null || them == null || po == null || pm == null) {
@@ -390,6 +569,7 @@ object ManualDj {
 
     fun hotCue(side: Side, index: Int) {
         val p = player(side) ?: return
+        finishScratchNow(side)
         val d = decks[side] ?: return
         val existing = d.hotCues.getOrNull(index)
         if (existing == null) {
@@ -439,6 +619,7 @@ object ManualDj {
     /** Beat jump: moves the playhead by [beats] beats (negative = back), keeping the beat phase. */
     fun beatJump(side: Side, beats: Int) {
         val p = player(side) ?: return
+        finishScratchNow(side)
         val d = decks[side] ?: return
         val beatMs = analysis(side)?.beatMs ?: 500.0
         val target = (p.currentPosition + beats * beatMs).roundToLong().coerceIn(0L, (d.durationMs - 100).coerceAtLeast(0L))
@@ -460,6 +641,7 @@ object ManualDj {
     /** Loop roll: a short momentary loop; when released the track carries on as if it never stopped. */
     fun rollStart(side: Side, beats: Float) {
         val p = player(side) ?: return
+        finishScratchNow(side)
         if (!p.isPlaying) return
         val beatMs = analysis(side)?.beatMs ?: 500.0
         val start = snapBeat(side, p.currentPosition, floor = true)
@@ -564,6 +746,7 @@ object ManualDj {
      */
     fun loop(side: Side, beats: Float) {
         val p = player(side) ?: return
+        finishScratchNow(side)
         val d = decks[side] ?: return
         val beatMs = analysis(side)?.beatMs ?: 500.0
         val resize = d.loopStartMs != null && !d.rolling
@@ -679,7 +862,7 @@ object ManualDj {
             me.bpm * (1.0 + mine.pitch * range / 100.0), them.bpm * (1.0 + theirs.pitch * range / 100.0),
         )
         if (beatLock[side] != true || me == null || them == null || ratio == null || !mine.playing || !theirs.playing ||
-            mine.rolling || theirs.rolling || now < lockHoldUntil[side]!!
+            mine.rolling || theirs.rolling || mine.scratching || theirs.scratching || now < lockHoldUntil[side]!!
         ) {
             lockBend[side] = 0f
             return
@@ -703,6 +886,7 @@ object ManualDj {
             val p = player(side) ?: continue
             smoothPos[side] = smoothers[side]!!.update(p.currentPosition.toDouble(), p.isPlaying, p.playbackParameters.speed.toDouble(), elapsedMs)
         }
+        for (side in Side.entries) player(side)?.let { updateScratch(side, it, now) }
         for (side in Side.entries) updateBeatLock(side, now)
         for (side in Side.entries) {
             val p = player(side) ?: continue
@@ -714,7 +898,11 @@ object ManualDj {
             // Deck A can change song underneath us (end of track, notification skip).
             if (side == Side.A) {
                 val id = p.currentMediaItem?.mediaId?.toLongOrNull()
-                if (id != d.songId) d = Deck(volume = d.volume, eqHigh = d.eqHigh, eqMid = d.eqMid, eqLow = d.eqLow, filter = d.filter, slip = d.slip).withSong(id, p)
+                if (id != d.songId) d = Deck(volume = d.volume, eqHigh = d.eqHigh, eqMid = d.eqMid, eqLow = d.eqLow, filter = d.filter, slip = d.slip, vinyl = d.vinyl).withSong(id, p)
+                if (id != decks[side]?.songId) {
+                    endScratch(side)
+                    pcm[side]?.request(id)
+                }
             }
 
             // A track that can't be played says so instead of just staying silent.
@@ -781,15 +969,19 @@ object ManualDj {
             // Levels are applied inside the effects chain, not with the player's volume: a player
             // at volume 0 sharing an audio session can silence the whole output on some phones.
             fx.level = vol
-            if (p.volume != 1f) p.volume = 1f
+            val scratch = scratches[side]
+            val volume = if (scratch != null) SILENT else 1f
+            if (p.volume != volume) p.volume = volume
+            engine?.let { (if (side == Side.A) it.fxA else it.fxB).copyFrom(fx) }
             // The visualizer tap sits after the effects chain, so it already hears the fader level.
             if (side == Side.A) LiveAudio.deckA.gain = 1f else LiveAudio.deckB.gain = 1f
 
             val dur = p.duration.takeIf { it != C.TIME_UNSET } ?: d.durationMs
+            val playing = scratch?.playAfter ?: p.isPlaying
             decks[side] = d.copy(
-                durationMs = dur, playing = p.isPlaying,
+                durationMs = dur, playing = playing, scratching = scratch != null,
                 ready = p.playbackState == Player.STATE_READY, speed = (1f + d.pitch * range / 100f) * (1f + bend[side]!!),
-                level = if (p.isPlaying) vol else 0f,
+                level = if (playing) vol else 0f,
             )
         }
     }

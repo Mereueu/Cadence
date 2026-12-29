@@ -29,6 +29,13 @@ class PlayheadClock {
         ms = smoother.update(measuredMs.toDouble(), playing, speed.toDouble(), elapsed)
     }
 
+    /** Follows a position that a hand is moving: exactly, without smoothing. */
+    fun follow(nowNs: Long, positionMs: Long) {
+        smoother.reset()
+        lastNs = nowNs
+        ms = positionMs.toDouble()
+    }
+
     fun set(positionMs: Long) {
         smoother.reset()
         lastNs = 0L
