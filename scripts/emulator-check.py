@@ -170,6 +170,29 @@ def new_in_2(label):
         alive("song info")
     if not any(n[0] == "Visuals" for n in nodes()):
         sh("shell", "input", "keyevent", "4"); time.sleep(1)
+    if not any(n[0] == "Library" for n in nodes()):
+        tap_text("Close player", tries=1) or sh("shell", "input", "keyevent", "4"); time.sleep(1)
+    # My mixes, then settings: backup and widget.
+    open_menu(); tap_text("My mixes", last=True); time.sleep(2); shot(f"{label}-d-mixes"); alive("my mixes")
+    sh("shell", "input", "keyevent", "4"); time.sleep(1)
+    open_menu(); tap_text("Settings", last=True); time.sleep(2)
+    for wanted in ("Add the widget", "Save a backup"):
+        for _ in range(8):
+            if any(n[0] == wanted for n in nodes()):
+                break
+            sh("shell", "input", "swipe", str(size[0] // 2), str(size[1] * 3 // 4), str(size[0] // 2), str(size[1] // 3), "500"); time.sleep(1)
+        shot(f"{label}-e-settings")
+        if not tap_text(wanted, tries=1):
+            continue
+        time.sleep(4); shot(f"{label}-e-{wanted.split()[-1]}-ask")
+        tap_first("SAVE", "Save", "Add to home screen", "Add automatically"); time.sleep(4)
+        shot(f"{label}-e-{wanted.split()[-1]}-done"); alive(wanted)
+    say("  backup files: " + (", ".join(f for f in sh("shell", "ls", "/sdcard/Download/").splitlines() if "adence" in f) or "PROBLEM: none"))
+    sh("shell", "input", "keyevent", "3"); time.sleep(4); shot(f"{label}-f-home-screen")
+    sh("shell", "input", "swipe", str(size[0] * 4 // 5), str(size[1] // 2), str(size[0] // 5), str(size[1] // 2), "300"); time.sleep(2); shot(f"{label}-f-home-screen-2")
+
+    # Last, because full-screen visuals without a graphics chip can hang the test phone.
+    sh("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity"); time.sleep(3)
     # Visuals: MilkDrop first, then only the Fosfora ones.
     if not any(n[0] == "Visuals" for n in nodes()):
         tap_text("Player", last=True); time.sleep(2)
@@ -189,24 +212,13 @@ def new_in_2(label):
         measure("visuals", 10)
         alive("visuals")
         sh("shell", "input", "keyevent", "4"); time.sleep(2)
-    # My mixes, then settings: backup and widget.
-    open_menu(); tap_text("My mixes", last=True); time.sleep(2); shot(f"{label}-d-mixes"); alive("my mixes")
-    sh("shell", "input", "keyevent", "4"); time.sleep(1)
-    open_menu(); tap_text("Settings", last=True); time.sleep(2)
-    for wanted in ("Add the widget", "Save a backup"):
-        for _ in range(8):
-            if any(n[0] == wanted for n in nodes()):
-                break
-            sh("shell", "input", "swipe", str(size[0] // 2), str(size[1] * 3 // 4), str(size[0] // 2), str(size[1] // 3), "500"); time.sleep(1)
-        shot(f"{label}-e-settings")
-        if not tap_text(wanted, tries=1):
-            continue
-        time.sleep(4); shot(f"{label}-e-{wanted.split()[-1]}-ask")
-        tap_first("SAVE", "Save", "Add to home screen", "Add automatically"); time.sleep(4)
-        shot(f"{label}-e-{wanted.split()[-1]}-done"); alive(wanted)
-    say("  backup files: " + (", ".join(f for f in sh("shell", "ls", "/sdcard/Download/").splitlines() if "adence" in f) or "PROBLEM: none"))
-    sh("shell", "input", "keyevent", "3"); time.sleep(4); shot(f"{label}-f-home-screen")
-    sh("shell", "input", "swipe", str(size[0] * 4 // 5), str(size[1] // 2), str(size[0] // 5), str(size[1] // 2), "300"); time.sleep(2); shot(f"{label}-f-home-screen-2")
+    if "reason=6 (ANR)" in sh("shell", "dumpsys", "activity", "exit-info", PKG):
+        say("  the app hung at some point; the main thread was doing this:")
+        sh("root"); time.sleep(3)
+        for f in sh("shell", "ls", "-t", "/data/anr/").split()[:1]:
+            t = sh("shell", "cat", f"/data/anr/{f}")
+            i = t.find('"main" prio')
+            say("\n".join("    " + l[:170] for l in t[i:i + 6000].splitlines()[:40]))
 
 
 def alive(step):

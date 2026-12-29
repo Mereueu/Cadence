@@ -27,11 +27,13 @@
   var small = false;
   var counted = 0;
   var countedFrom = 0;
+  var begun = false;
 
   // On a phone that can only draw a few pictures a second, the visuals would hold up everything else:
   // draw them coarser, and between the decks stop them when even that doesn't help.
   function tooSlow(ms) {
-    if (!countedFrom) { countedFrom = ms + 1500; counted = 0; }
+    if (!begun) return false;
+    if (!countedFrom) { countedFrom = ms + 2000; counted = 0; }
     if (ms < countedFrom) return false;
     counted++;
     if (ms - countedFrom > 2500) {
@@ -232,6 +234,8 @@
         viz.loadPreset(presets[name], showing === 'milk' ? blend : 0);
         show('milk');
       }
+      begun = true;
+      countedFrom = 0;    // the first moments of a new visual are always slow; they don't count
       if (bridge) bridge.onPreset(name);
     },
     // The person added or removed a file of their own.
