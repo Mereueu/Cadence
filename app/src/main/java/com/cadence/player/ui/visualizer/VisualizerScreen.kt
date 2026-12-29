@@ -136,6 +136,7 @@ private class MilkBridge(
     private val readyCb: (List<String>) -> Unit,
     private val presetCb: (String) -> Unit,
     private val errorCb: (String) -> Unit,
+    private val small: Boolean = false,
 ) {
     private val main = Handler(Looper.getMainLooper())
 
@@ -144,6 +145,10 @@ private class MilkBridge(
 
     @JavascriptInterface
     fun quality(): String = qualityOf().toString()
+
+    /** True between the DJ decks, where the visuals must not get in the way. */
+    @JavascriptInterface
+    fun small(): Boolean = small
 
     /** The person's own GIFs, pictures and videos. */
     @JavascriptInterface
@@ -597,7 +602,7 @@ class SmallMilk(context: Context) {
                 webChromeClient = milkConsole
                 webViewClient = MilkClient { works = false; release() }
                 addJavascriptInterface(
-                    MilkBridge(app, qualityOf = { 0.6f }, readyCb = { names = it; if (it.isEmpty()) works = false else change(0f) }, presetCb = { current = it }, errorCb = { works = false }),
+                    MilkBridge(app, qualityOf = { 0.6f }, readyCb = { names = it; if (it.isEmpty()) works = false else change(0f) }, presetCb = { current = it }, errorCb = { works = false; release() }, small = true),
                     "CadenceMilk",
                 )
                 loadUrl("file:///android_asset/milkdrop/index.html")

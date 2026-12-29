@@ -24,6 +24,32 @@
   var slow = 0;
   var pace = 0;
 
+  var small = false;
+  var counted = 0;
+  var countedFrom = 0;
+
+  // On a phone that can only draw a few pictures a second, the visuals would hold up everything else:
+  // draw them coarser, and between the decks stop them when even that doesn't help.
+  function tooSlow(ms) {
+    if (!countedFrom) { countedFrom = ms + 1500; counted = 0; }
+    if (ms < countedFrom) return false;
+    counted++;
+    if (ms - countedFrom > 2500) {
+      var rate = counted * 1000 / (ms - countedFrom);
+      countedFrom = 0; counted = 0;
+      if (rate < 12 && !document.hidden) {
+        console.log('too slow: ' + rate.toFixed(1) + ' a second at quality ' + quality.toFixed(2));
+        if (quality > 0.2) { quality *= 0.6; resize(); return false; }
+        if (!small) return false;
+        stopped = true;
+        if (bridge) bridge.onError('too slow');
+        return true;
+      }
+    }
+    return false;
+  }
+  var stopped = false;
+
   function show(kind) {
     showing = kind;
     for (var k in layers) layers[k].classList.toggle('on', k === kind);
@@ -118,7 +144,11 @@
   }
 
   function loop(ms) {
+    if (stopped) return;
     requestAnimationFrame(loop);
+    // Between the decks half the pictures are enough: smooth sound and controls come first.
+    if (small && ms - lastTime * 1000 < 30) return;
+    if (tooSlow(ms)) return;
     var now = (ms || 0) / 1000, dt = Math.min(0.1, Math.max(0.001, now - lastTime));
     lastTime = now;
     readAudio();
@@ -164,6 +194,7 @@
   async function init() {
     if (bridge) quality = parseFloat(bridge.quality()) || 0.75;
     window.addEventListener('resize', resize);
+    small = !!(bridge && bridge.small && bridge.small());
     readMine();
     requestAnimationFrame(loop);
     var files = (window.MILK_FILES || ['butterchurn.min.js', 'butterchurnPresets.min.js']).slice();

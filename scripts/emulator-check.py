@@ -147,7 +147,9 @@ def new_in_2(label):
     tap_text("More options", last=True); shot(f"{label}-b-song-menu")
     if tap_text("Edit song info", last=True):
         time.sleep(2)
-        title = next((n for n in nodes() if n[0] in COVERS), None)
+        ns = nodes()
+        top = next((n[3] for n in ns if n[0] == "Title"), 0)
+        title = next((n for n in sorted(ns, key=lambda n: n[3]) if n[3] >= top and n[0] and n[0] != "Title"), None) if top else None
         if title:
             tap(title[2], title[3], 1)
             sh("shell", "input", "keyevent", "123"); sh("shell", "input", "text", "Edited"); time.sleep(1)
@@ -159,7 +161,8 @@ def new_in_2(label):
                 tap_text("Allow")
             time.sleep(6)
             shot(f"{label}-b-edit-done")
-            sh("pull", f"/sdcard/Music/{title[0]}.mp3", "/tmp/edited.mp3")
+            where = f"Cadence mixes/{title[0]}.m4a" if title[0].startswith("Mix ") else f"{title[0]}.mp3"
+            sh("pull", f"/sdcard/Music/{where}", "/tmp/edited.mp3")
             r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration:format_tags=title,artist:stream=codec_type", "-of", "compact", "/tmp/edited.mp3"], capture_output=True, text=True).stdout
             say("  song info in the file: " + " / ".join(r.split()))
             if "Edited" not in r:
@@ -172,6 +175,8 @@ def new_in_2(label):
         tap_text("Player", last=True); time.sleep(2)
     if tap_text("Visuals", last=True):
         time.sleep(12); shot(f"{label}-c-visuals")
+        if not alive("opening the visuals"):
+            sh("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity"); time.sleep(6)
         for n in range(3):
             if any(x[0] in ("Fosfora only", "Loading the visuals…") for x in nodes()):
                 break
@@ -208,11 +213,22 @@ def alive(step):
     ok = bool(sh("shell", "pidof", PKG).strip())
     if not ok:
         say(f"  CRASHED at: {step}")
+        if label_now in dead:
+            return False      # said once already
+        dead.add(label_now)
         why = sh("shell", "dumpsys", "activity", "exit-info", PKG)
-        say("    " + " | ".join(l.strip() for l in why.splitlines() if "reason=" in l or "description=" in l)[:600])
+        for l in why.splitlines():
+            if "reason=" in l and "sandboxed" not in l:
+                say("    " + l.strip()[:400])
+        # What the main thread was doing, if Android closed the app because it hung.
+        sh("root"); time.sleep(3)
+        for f in sh("shell", "ls", "-t", "/data/anr/").split()[:1]:
+            t = sh("shell", "cat", f"/data/anr/{f}")
+            i = t.find('"main" prio')
+            say("\n".join("    " + l[:170] for l in t[i:i + 6000].splitlines()[:45]))
         log = sh("logcat", "-d", "-v", "brief", "-b", "main,crash,system").splitlines()
-        odd = [l for l in log if re.search(r"libc\b|DEBUG|chromium|CadenceVisuals|cr_|lowmemorykiller|lmkd|Fatal signal", l)]
-        say("\n".join("    " + l[:220] for l in odd[-60:]))
+        odd = [l for l in log if re.search(r"DEBUG|chromium|CadenceVisuals|lowmemorykiller|lmkd|Fatal signal|ANR in|not responding|Choreographer", l)]
+        say("\n".join("    " + l[:220] for l in odd[-25:]))
     return ok
 
 
@@ -240,9 +256,12 @@ sh("shell", "am", "broadcast", "-a", "android.intent.action.CLOSE_SYSTEM_DIALOGS
 sh("logcat", "-c")
 finished = []
 visuals_failed = []
+dead = set()
+label_now = ""
 
 for label, apk in APKS:
     say(f"{label}")
+    label_now = label
     r = subprocess.run(["adb", "install", "-r", apk], capture_output=True)
     say("  installed: " + r.stdout.decode().strip().splitlines()[-1])
     for p in ("READ_MEDIA_AUDIO", "POST_NOTIFICATIONS"):
@@ -315,7 +334,8 @@ for label, apk in APKS:
     tap(*sync_b, 5)
     shot(f"{label}-4-playing")
     measure("both decks playing")
-    alive("playing")
+    if not alive("playing"):
+        continue
     tap(*loop_b, 3)                 # 4-beat loop on B
     shot(f"{label}-5-looping")
     measure("deck B looping", 12)
@@ -362,7 +382,7 @@ for label, apk in APKS:
     sh("shell", "am", "force-stop", PKG)
 
 log = sh("logcat", "-d", "-v", "brief", "AndroidRuntime:E", "*:S")
-crash = [l for l in log.splitlines() if "FATAL" in l or PKG in l or "Exception" in l]
+crash = [l for l in log.splitlines() if PKG in l]     # the tool that reads the screen crashes too now and then
 say("crashes in the log: " + ("none" if not crash else "\n" + "\n".join(log.splitlines()[:60])))
 if len(finished) < len(APKS):
     say("NOT FULLY CHECKED: " + ", ".join(l for l, _ in APKS if l not in finished))

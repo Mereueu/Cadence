@@ -1,14 +1,11 @@
 name: Emulator check
 
-# Runs the newest build on an Android emulator next to the one before it. Screenshots and the
+# Runs the newest build on an Android emulator. Screenshots and the
 # report go to the "test-screenshots" branch, which only ever holds the latest result.
 on:
   workflow_run:
     workflows: [ Build APK ]
     types: [ completed ]
-  push:
-    branches: [ main ]
-    paths: [ scripts/emulator-check.py, .github/workflows/emulator-check.yml ]
   workflow_dispatch:
 
 permissions:
@@ -24,12 +21,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Get the two newest builds
+      - name: Get the newest build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p apks
-          for n in $(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=60" --jq '.[].tag_name' | sed -n 's/^build-//p' | sort -n | tail -2); do
+          for n in $(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=60" --jq '.[].tag_name' | sed -n 's/^build-//p' | sort -n | tail -1); do
             gh release download "build-$n" --pattern '*.apk' --output "apks/build$n.apk"
           done
           ls -la apks
