@@ -278,6 +278,12 @@ for label, apk in APKS:
     say("  installed: " + r.stdout.decode().strip().splitlines()[-1])
     for p in ("READ_MEDIA_AUDIO", "POST_NOTIFICATIONS"):
         sh("shell", "pm", "grant", PKG, f"android.permission.{p}")
+    # This emulator draws 3D without a graphics chip, and the visuals between the decks would hang it: off for now.
+    sh("root"); time.sleep(4); sh("wait-for-device")
+    home = f"/data/data/{PKG}"
+    owner = sh("shell", "stat", "-c", "%u:%g", home).strip()
+    sh("shell", f"mkdir -p {home}/shared_prefs && echo '<map><boolean name=\"small_too_much\" value=\"true\" /></map>' > {home}/shared_prefs/milkdrop.xml"
+                f" && chown -R {owner} {home}/shared_prefs && chmod 771 {home}/shared_prefs && chmod 660 {home}/shared_prefs/milkdrop.xml && restorecon -R {home}/shared_prefs")
     start = sh("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
     say("  first start: " + (re.search(r"TotalTime: (\d+)", start) or [0, "?"])[1] + " ms")
     time.sleep(8)
