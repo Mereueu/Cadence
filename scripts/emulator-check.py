@@ -127,7 +127,10 @@ for name, bpm, hz in (("First Light", 124, 220.0), ("Second Wind", 128, 246.9), 
 sh("shell", "content", "call", "--uri", "content://media", "--method", "scan_volume", "--arg", "external_primary")
 time.sleep(5)
 sh("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")
+sh("shell", "settings", "put", "global", "hide_error_dialogs", "1")   # other apps' pop-ups would cover Cadence
+sh("shell", "am", "broadcast", "-a", "android.intent.action.CLOSE_SYSTEM_DIALOGS")
 sh("logcat", "-c")
+finished = []
 
 for label, apk in APKS:
     say(f"{label}")
@@ -182,11 +185,14 @@ for label, apk in APKS:
     shot(f"{label}-9-player")
     measure("player screen, playing")
     tap_text("Now playing", tries=1, last=True)
-    alive("player")
+    if alive("player"):
+        finished.append(label)
     sh("shell", "am", "force-stop", PKG)
 
 log = sh("logcat", "-d", "-v", "brief", "AndroidRuntime:E", "*:S")
 crash = [l for l in log.splitlines() if "FATAL" in l or PKG in l or "Exception" in l]
 say("crashes in the log: " + ("none" if not crash else "\n" + "\n".join(log.splitlines()[:60])))
+if len(finished) < len(APKS):
+    say("NOT FULLY CHECKED: " + ", ".join(l for l, _ in APKS if l not in finished))
 open(f"{OUT}/report.txt", "w").write("\n".join(report) + "\n")
-sys.exit(1 if crash else 0)
+sys.exit(1 if crash or len(finished) < len(APKS) else 0)
