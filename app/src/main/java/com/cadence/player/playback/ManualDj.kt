@@ -463,17 +463,12 @@ object ManualDj {
         val pa = AutoDj.playerA
         val pb = AutoDj.playerB
         val bAudible = pb != null && pb.isPlaying && (pa?.isPlaying != true || crossfader > 0.5f)
-        if (bAudible && pa != null && pb != null) {
-            val item = pb.currentMediaItem
-            val pos = pb.currentPosition
-            val speed = pb.playbackParameters.speed
-            if (item != null) {
-                val insertAt = if (pa.mediaItemCount == 0) 0 else pa.currentMediaItemIndex + 1
-                pa.addMediaItem(insertAt, item)
-                pa.seekTo(insertAt, pos + 120)
-                pa.playbackParameters = PlaybackParameters(speed)
-                pa.play()
-            }
+        if (bAudible && pb?.currentMediaItem != null) {
+            // Deck B plays on as the main player; deck A is the spare one now.
+            AutoDj.keepDeckB()
+            AutoDj.resumeAfterManual()
+            _state.value = _state.value.copy(active = false)
+            return
         }
         pb?.pause()
         pb?.volume = 0f

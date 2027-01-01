@@ -23,6 +23,15 @@ object SleepTimer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var job: Job? = null
 
+    /** How far the timer has turned the music down (1 = not at all). Auto DJ keeps to it while it mixes. */
+    @Volatile var level = 1f
+        private set
+
+    private fun set(value: Float) {
+        level = value
+        if (!AutoDj.isMixing) PlaybackBridge.player?.volume = value
+    }
+
     private val _endsAt = MutableStateFlow<Long?>(null)
     /** Wall-clock time (ms) at which playback will stop, or null when no timer is set. */
     val endsAt: StateFlow<Long?> = _endsAt.asStateFlow()
@@ -33,16 +42,8 @@ object SleepTimer {
         _endsAt.value = System.currentTimeMillis() + duration
         job = scope.launch {
             delay((duration - FADE_MS).coerceAtLeast(0))
-            val player = PlaybackBridge.player
-            if (player != null && player.isPlaying) {
-                val startVolume = player.volume
-                val steps = 40
-                for (i in 1..steps) {
-                    player.volume = startVolume * (1f - i.toFloat() / steps)
-                    delay(FADE_MS / steps)
-                }
-                player.pause()
-                player.volume = startVolume
+            if (PlaybackBridge.player?.isPlaying == true) {
+                fadeOut()
             } else {
                 delay(FADE_MS)
                 PlaybackBridge.player?.pause()
@@ -63,28 +64,29 @@ object SleepTimer {
             val start = System.currentTimeMillis()
             while (true) {
                 val t = ((System.currentTimeMillis() - start).toFloat() / (duration - FADE_MS)).coerceIn(0f, 1f)
-                PlaybackBridge.player?.let { if (it.isPlaying) it.volume = 1f - t * 0.65f }
+                if (PlaybackBridge.player?.isPlaying == true) set(1f - t * 0.65f)
                 if (t >= 1f) break
                 delay(5_000)
             }
-            val player = PlaybackBridge.player
-            if (player != null) {
-                val v0 = player.volume
-                for (i in 1..40) {
-                    player.volume = v0 * (1f - i / 40f)
-                    delay(FADE_MS / 40)
-                }
-                player.pause()
-                player.volume = 1f
-            }
+            fadeOut()
             _endsAt.value = null
         }
+    }
+
+    private suspend fun fadeOut() {
+        val from = level
+        for (i in 1..40) {
+            set(from * (1f - i / 40f))
+            delay(FADE_MS / 40)
+        }
+        PlaybackBridge.player?.pause()
+        set(1f)
     }
 
     fun cancel() {
         job?.cancel()
         job = null
-        PlaybackBridge.player?.let { if (it.volume < 1f) it.volume = 1f }
+        if (level < 1f) set(1f)
         _endsAt.value = null
     }
 }

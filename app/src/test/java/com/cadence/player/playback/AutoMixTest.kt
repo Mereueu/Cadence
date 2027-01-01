@@ -11,17 +11,20 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/** [intro] and [outro]: bars without bass and with little else, at the beginning and the end. */
 private fun song(
-    id: Long, bpm: Float, key: Int = 0, bars: Int = 96, introBars: Int = 0, outroBars: Int = 0, first: Long = 200, silentEndMs: Long = 0,
-    loud: Float = 0.12f, bright: Float = 0.5f,
+    id: Long, bpm: Float, key: Int = 0, bars: Int = 96, intro: Int = 0, outro: Int = 0, first: Long = 200, silentEndMs: Long = 0,
 ): TrackAnalysis {
     val bar = 240_000.0 / bpm
     val dur = (first + bars * bar).toLong() + silentEndMs
-    val peaks = ByteArray(1000) { if (it * dur / 1000 < dur - silentEndMs) 200.toByte() else 2 }
+    fun wave(full: Int, thin: Int) = ByteArray(2400) {
+        val at = ((it + 0.5) * dur / 2400 - first) / bar
+        (if (at >= bars) 0 else if (at < intro || at >= bars - outro) thin else full).toByte()
+    }
     return TrackAnalysis(
-        id, dur, bpm, first, key, 0.5f, if (introBars > 0) (first + introBars * bar).toLong() else 0L,
-        if (outroBars > 0) (first + (bars - outroBars) * bar).toLong() else dur, emptyList(), 0.5f, bright,
-        peaks, peaks, peaks, peaks, FloatArray(bars) { 0.8f }, loud,
+        id, dur, bpm, first, key, 0.5f, (if (intro > 0) first + intro * bar else 0.0).toLong(),
+        (if (outro > 0) first + (bars - outro) * bar else dur.toDouble()).toLong(), emptyList(), 0.5f, 0.5f,
+        wave(220, 60), wave(200, 20), wave(180, 70), wave(170, 60), FloatArray(bars) { 0.8f }, 0.12f,
     )
 }
 
@@ -73,23 +76,55 @@ class AutoMixTest {
         }
     }
 
-    @Test
-    fun aHouseMixFillsTheOutroAndLandsOnPhrases() {
-        val a = song(1, 124f, introBars = 16, outroBars = 16)
-        val b = song(2, 126f, introBars = 16, outroBars = 16)
-        val p = plan(a, b)
-        assertEquals(16, p.bars)
-        assertEquals(AutoDj.Style.BLEND, p.style)
-        assertEquals(124.0 / 126.0, p.speed.toDouble(), 1e-4)
-        assertEquals(80.0, (p.outStartMs - a.firstDownbeatMs) / a.barMs, 0.01)
-        assertEquals(0.0, (p.inStartMs - b.firstDownbeatMs) / b.barMs, 0.01)
+    private fun bar(a: TrackAnalysis, ms: Long) = (ms - a.firstDownbeatMs) / a.barMs
+
+    /** How loud the whole mix is at its thinnest moment, compared with a full song. */
+    private fun thinnest(a: TrackAnalysis, b: TrackAnalysis, p: AutoDj.Plan): Float {
+        val x = MixPlanner.Bands(a); val y = MixPlanner.Bands(b)
+        val o = Math.round(bar(a, p.outStartMs)).toInt(); val i = Math.round(bar(b, p.inStartMs)).toInt()
+        return (0 until p.bars + 8).minOf { k ->
+            if (k >= p.bars) return@minOf y.low(i + k) * 0.45f + y.mid(i + k) * 0.35f + y.high(i + k) * 0.2f
+            val (s, t) = MixCurves.at(p.style, (k + 0.5f) / p.bars, p.bars * 4)
+            val low = max(x.low(o + k) * s.volume * gain(s.lowDb), y.low(i + k) * t.volume * gain(t.lowDb))
+            val mid = Math.hypot((x.mid(o + k) * s.volume * gain(s.midDb)).toDouble(), (y.mid(i + k) * t.volume * gain(t.midDb)).toDouble()).toFloat()
+            val high = Math.hypot((x.high(o + k) * s.volume * gain(s.highDb)).toDouble(), (y.high(i + k) * t.volume * gain(t.highDb)).toDouble()).toFloat()
+            low * 0.45f + mid * 0.35f + high * 0.2f
+        }
     }
 
     @Test
-    fun songsWithoutIntroAndOutroGetAShortMix() {
-        val p = plan(song(1, 120f), song(2, 122f))
-        assertEquals(8, p.bars)
-        assertEquals(AutoDj.Style.BASS_SWAP, p.style)
+    fun theBassArrivesWhenItIsHandedOver() {
+        // A long quiet intro after a full song: this is where a hole would be.
+        val a = song(1, 130f, bars = 112)
+        val b = song(2, 134f, intro = 16)
+        val p = plan(a, b)
+        assertEquals(16.0, bar(b, p.inStartMs) + p.bars / 2.0, 0.05)
+        assertTrue("${thinnest(a, b, p)}", thinnest(a, b, p) > 0.7f)
+        // Mixing it in from its first bar over 16 bars, as 2.2.0 did, nearly went silent.
+        val old = p.copy(inStartMs = b.firstDownbeatMs, bars = 16, lengthMs = (16 * a.barMs).toLong(), outStartMs = (a.firstDownbeatMs + 96 * a.barMs).toLong())
+        println("thinnest moment before: ${thinnest(a, b, old)}, now: ${thinnest(a, b, p)}")
+        assertTrue(thinnest(a, b, old) < 0.4f)
+    }
+
+    @Test
+    fun noHolesWhateverTheSongsLookLike() {
+        for (intro in listOf(0, 4, 8, 12, 16, 24, 32, 48)) for (outro in listOf(0, 4, 8, 16)) for (max in listOf(4, 8, 16, 32)) {
+            val a = song(1, 124f, outro = outro); val b = song(2, 126f, intro = intro, bars = 128)
+            val p = plan(a, b, auto.copy(maxBars = max))
+            assertTrue("intro $intro outro $outro max $max: ${thinnest(a, b, p)} $p", thinnest(a, b, p) > 0.62f)
+            assertTrue(p.outStartMs + p.lengthMs <= a.durationMs)
+            assertEquals(0.0, (bar(a, p.outStartMs) + 2) % 4 - 2, 0.02)
+        }
+    }
+
+    @Test
+    fun fullSongsAreMixedNearTheEndOnAPhrase() {
+        val a = song(1, 120f)
+        val p = plan(a, song(2, 122f))
+        assertEquals(80.0, bar(a, p.outStartMs), 0.02)
+        assertEquals(16, p.bars)
+        assertEquals(120.0 / 122.0, p.speed.toDouble(), 1e-4)
+        assertTrue(thinnest(a, song(2, 122f), p) > 0.8f)
     }
 
     @Test
@@ -114,8 +149,8 @@ class AutoMixTest {
 
     @Test
     fun aMixCanBeMovedButNotPastTheEnd() {
-        val a = song(1, 120f, outroBars = 16)
-        val p = plan(a, song(2, 120f, introBars = 16))
+        val a = song(1, 120f)
+        val p = plan(a, song(2, 120f, intro = 16))
         val late = p.movedTo(a.durationMs - 20_000, a, a.durationMs)!!
         assertEquals(8, late.bars)
         assertTrue(late.outStartMs + late.lengthMs <= a.durationMs)

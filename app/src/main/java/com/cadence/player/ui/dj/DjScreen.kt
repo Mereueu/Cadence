@@ -108,7 +108,7 @@ fun DjScreen(vm: MusicViewModel, onBack: () -> Unit) {
 
     val pausedAt = if (player.isPlaying) 0L else vm.player.position.collectAsStateWithLifecycle().value
     val clockA = rememberPlayheadClock(player.isPlaying, player.speed, pausedAt) { vm.player.currentPositionMs }
-    val mixing = dj.phase == AutoDj.Phase.MIXING || dj.phase == AutoDj.Phase.SETTLING || dj.phase == AutoDj.Phase.HANDOFF
+    val mixing = dj.phase == AutoDj.Phase.MIXING || dj.phase == AutoDj.Phase.SETTLING
     val clockB = rememberPlayheadClock(
         playing = mixing && player.isPlaying,
         speed = dj.deckBSpeed,
@@ -338,7 +338,7 @@ private fun MixInfo(dj: AutoDj.State, a: TrackAnalysis?, b: TrackAnalysis?) {
             dj.phase == AutoDj.Phase.MIXING -> "Mixing · ${plan.style.label}${if (plan.bars > 0) " · ${plan.bars} bars" else ""}"
             dj.phase == AutoDj.Phase.LOADING && dj.linedUp -> if (plan.beatMatched) "Next song is on the beat, ready to mix" else "Next song is ready"
             dj.phase == AutoDj.Phase.LOADING -> "Lining up the next song"
-            dj.phase == AutoDj.Phase.SETTLING || dj.phase == AutoDj.Phase.HANDOFF -> "Finishing the mix"
+            dj.phase == AutoDj.Phase.SETTLING -> "Finishing the mix"
             else -> "Next mix at ${formatDuration(plan.outStartMs)} · ${plan.style.label}${if (plan.bars > 0) " · ${plan.bars} bars" else ""}"
         }
         Text(text, style = MaterialTheme.typography.bodyMedium)

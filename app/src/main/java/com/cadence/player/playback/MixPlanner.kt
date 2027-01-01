@@ -6,7 +6,6 @@ import com.cadence.player.audio.WaveData
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /** Decides where two songs go together, for how long and how. Pure functions, covered by unit tests. */
 object MixPlanner {
@@ -18,8 +17,6 @@ object MixPlanner {
         if (last < peaks.size / 2) return durationMs - 300
         return min(durationMs - 300, (last + 1L) * a.durationMs / peaks.size)
     }
-
-    private fun barsBetween(a: TrackAnalysis, from: Long, to: Long): Int = ((to - from) / a.barMs + 0.2).toInt()
 
     fun plan(
         a: TrackAnalysis?, b: TrackAnalysis?, curId: Long, nextId: Long, fromIndex: Int, toIndex: Int, durA: Long,
@@ -40,64 +37,135 @@ object MixPlanner {
         val speed = if (matched) ratio else 1f
         val key = Camelot.compatibility(a.keyIndex, b.keyIndex)
         val end = usefulEndMs(a, durA)
-        val outro = if (a.outroStartMs < end - barA * 3.5) barsBetween(a, a.outroStartMs, end) else 0
-        val intro = if (b.introEndMs > 0) ((b.introEndMs - b.firstDownbeatMs) / b.barMs).roundToInt() else 0
-
-        // Two full songs on top of each other get crowded: the less room they leave, the shorter the mix.
-        var bars = cfg.maxBars
-        if (outro < 8 && intro < 8) bars = min(bars, 8)
-        else bars = min(bars, max(8, max(outro, intro)))
-        if (key < 0.5f) bars = min(bars, 16)
-        bars = listOf(32, 16, 8, 4).firstOrNull { it <= bars } ?: 4
-
         val style = when {
             cfg.style == AutoDj.Style.CUT -> AutoDj.Style.CUT
             // Two beats that can't be lined up must not be heard together, whatever the chosen style.
             !matched && cfg.beatMatch -> AutoDj.Style.ECHO
             cfg.style != AutoDj.Style.AUTO -> cfg.style
-            !matched -> AutoDj.Style.BLEND
-            bars <= 4 -> AutoDj.Style.BASS_SWAP
-            bars == 8 && outro < 4 && intro < 4 && key >= 0.5f -> AutoDj.Style.BASS_SWAP
             else -> AutoDj.Style.BLEND
         }
-        if (style == AutoDj.Style.ECHO) bars = 4
-        var lengthMs = if (style == AutoDj.Style.CUT) a.beatMs.toLong() else (bars * barA).toLong()
+        val outBars = Bands(a)
+        val inBars = Bands(b)
+        // The bar in which the incoming song has found its bass: nothing before it can carry the music alone.
+        val arrival = inBars.arrival()
 
-        // Out: from the start of the outro if that gives enough room, and always on a phrase.
-        val latest = end - lengthMs
-        var start = when {
-            style == AutoDj.Style.CUT || style == AutoDj.Style.ECHO -> if (outro >= 8) a.outroStartMs else latest
-            outro > 0 -> a.outroStartMs
-            else -> latest
+        if (style == AutoDj.Style.CUT || style == AutoDj.Style.ECHO) {
+            val bars = if (style == AutoDj.Style.CUT) 0 else 4
+            var lengthMs = if (bars == 0) a.beatMs.toLong() else (bars * barA).toLong()
+            var start = a.snapToPhrase(end - lengthMs + (barA / 4).toLong(), 4)
+            while (start > end - lengthMs + barA / 4) start -= (barA * 4).toLong()
+            start = start.coerceAtLeast(0L)
+            lengthMs = min(lengthMs, max(1000L, durA - start - 100))
+            // A long quiet beginning right after a loud song would be a hole: come in closer to the bass.
+            val enter = if (cfg.skipIntros) arrival else if (arrival > 8) arrival - 8 else 0
+            var inStart = b.firstDownbeatMs + (enter * b.barMs).toLong()
+            if (style == AutoDj.Style.ECHO) inStart -= (lengthMs * MixCurves.swapAt(style) * speed).toLong()
+            return AutoDj.Plan(
+                fromId = curId, toId = nextId, fromIndex = fromIndex, toIndex = toIndex,
+                outStartMs = start, lengthMs = lengthMs, inStartMs = inStart, speed = speed,
+                style = style, bars = bars, beatMatched = matched, keyScore = key, analysed = true,
+            )
         }
-        start = a.snapToPhrase(min(start, latest) + (barA / 4).toLong(), if (bars >= 8) 8 else 4)
-        while (start > latest + barA / 4) start -= (barA * 4).toLong()
-        // A phrase boundary long before the end would cut the song short: then a 4-bar boundary has to do.
-        if (latest - start > barA * 8 && outro < 4) start = a.snapToPhrase(latest + (barA / 4).toLong(), 4)
-        start = start.coerceAtLeast(0L)
+
+        // Try the places a DJ would consider and listen, roughly, to what each mix would sound like.
+        val clash = key < 0.5f
+        val longest = if (clash) min(cfg.maxBars, 16) else cfg.maxBars
+        val lengths = listOf(32, 16, 8, 4).filter { it <= longest && it >= min(longest, 8) }
+        val endBar = (end - a.firstDownbeatMs) / barA
+        var best: Try? = null
+        for (bars in lengths) {
+            val curve = Array(bars * 2) { MixCurves.at(style, (it + 0.5f) / (bars * 2), bars * 4, clash) }
+            val latest = ((endBar + 0.25 - bars) / 4).toInt() * 4
+            val outs = (latest downTo max(latest - 24, 0) step 4).toList().ifEmpty { listOf(0) }
+            val ins = ((0..min(64, inBars.bars / 2) step 4) + (arrival - bars / 2)).filter { it >= 0 }.distinct()
+            for (o in outs) for (i in ins) {
+                val c = cost(outBars, inBars, o, i, bars, curve, cfg, longest, endBar, arrival)
+                if (best == null || c < best.cost - 1e-4) best = Try(c, o, i, bars)
+            }
+        }
+        val pick = best!!
+        val bars = pick.bars
+        val finalStyle = if (cfg.style == AutoDj.Style.AUTO && bars <= 8 && !clash) AutoDj.Style.BASS_SWAP else style
+        val start = (a.firstDownbeatMs + pick.out * barA).toLong().coerceAtLeast(0L)
         // A mix that would run a moment past the end gets that much shorter; the bar it starts on stays.
-        lengthMs = min(lengthMs, max(1000L, durA - start - 100))
-
-        // In: the incoming song's groove starts either when the bass changes hands or when the mix is over.
-        val swapBars = bars / 2
-        val first = b.firstDownbeatMs
-        val wantBar: Int = when {
-            style == AutoDj.Style.CUT || style == AutoDj.Style.ECHO -> if (cfg.skipIntros) intro else 0
-            cfg.skipIntros && intro > 0 -> intro - swapBars
-            intro >= bars -> intro - bars
-            intro >= swapBars -> intro - swapBars
-            else -> 0
-        }
-        var inStart = first + (max(wantBar, 0) * b.barMs).toLong()
-        // With an echo the next song comes in halfway, on its first beat.
-        if (style == AutoDj.Style.ECHO) inStart -= (lengthMs * MixCurves.swapAt(style) * speed).toLong()
+        val lengthMs = min((bars * barA).toLong(), max(1000L, durA - start - 100))
+        val inStart = b.firstDownbeatMs + (pick.into * b.barMs).toLong()
 
         return AutoDj.Plan(
             fromId = curId, toId = nextId, fromIndex = fromIndex, toIndex = toIndex,
             outStartMs = start, lengthMs = lengthMs, inStartMs = inStart, speed = speed,
-            style = style, bars = if (style == AutoDj.Style.CUT) 0 else bars,
+            style = finalStyle, bars = bars,
             beatMatched = matched, keyScore = key, analysed = true,
         )
+    }
+
+    private class Try(val cost: Float, val out: Int, val into: Int, val bars: Int)
+
+    /** How loud lows, mids and highs are in each bar, compared with the full parts of the same song (1 = full). */
+    class Bands(a: TrackAnalysis) {
+        private val firstBin = a.firstDownbeatMs.toDouble() / a.durationMs.coerceAtLeast(1) * a.waveLow.size
+        private val binsPerBar = a.barMs / a.durationMs.coerceAtLeast(1) * a.waveLow.size
+        val bars = if (binsPerBar <= 0) 0 else ((a.waveLow.size - firstBin) / binsPerBar).toInt().coerceAtLeast(0)
+        private val low = perBar(a.waveLow)
+        private val mid = perBar(a.waveMid)
+        private val high = perBar(a.waveHigh)
+
+        private fun perBar(wave: ByteArray): FloatArray {
+            val v = FloatArray(bars) { b ->
+                val from = (firstBin + b * binsPerBar).toInt().coerceIn(0, wave.size)
+                val to = (firstBin + (b + 1) * binsPerBar).toInt().coerceIn(from, wave.size)
+                var s = 0f
+                for (i in from until to) s += (wave[i].toInt() and 0xFF)
+                if (to > from) s / (to - from) else 0f
+            }
+            if (v.isEmpty()) return v
+            val full = v.sorted()[(v.size * 0.75).toInt().coerceAtMost(v.size - 1)].coerceAtLeast(1f)
+            return FloatArray(v.size) { min(v[it] / full, 1.1f) }
+        }
+
+        fun low(bar: Int) = low.getOrElse(bar) { 0f }
+        fun mid(bar: Int) = mid.getOrElse(bar) { 0f }
+        fun high(bar: Int) = high.getOrElse(bar) { 0f }
+
+        /** First bar from which the bass stays, or 0 when it is there at once (or never really). */
+        fun arrival(): Int {
+            for (b in 0 until min(bars / 2, 72)) if ((b until b + 4).all { low(it) > 0.72f }) return b
+            return 0
+        }
+    }
+
+    /** Lower is better: holes in the sound count most, then music that is skipped, then odd bar numbers. */
+    private fun cost(
+        a: Bands, b: Bands, out: Int, into: Int, bars: Int, curve: Array<Pair<Tone, Tone>>, cfg: AutoDj.Config,
+        longest: Int, endBar: Double, arrival: Int,
+    ): Float {
+        fun gain(db: Float) = Math.pow(10.0, db / 20.0).toFloat()
+        var holes = 0f
+        // Also the four bars after the mix, when the new song is on its own.
+        for (k in 0 until bars * 2 + 8) {
+            val bar = k / 2
+            val loud: Float
+            if (k < curve.size) {
+                val (ta, tb) = curve[k]
+                val cutA = if (ta.highPassHz > 120f) 0.4f else 1f
+                val low = max(a.low(out + bar) * ta.volume * gain(ta.lowDb) * cutA, b.low(into + bar) * tb.volume * gain(tb.lowDb))
+                fun both(x: Float, y: Float) = min(1.1f, Math.hypot(x.toDouble(), y.toDouble()).toFloat())
+                val mid = both(a.mid(out + bar) * ta.volume * gain(ta.midDb), b.mid(into + bar) * tb.volume * gain(tb.midDb))
+                val high = both(a.high(out + bar) * ta.volume * gain(ta.highDb), b.high(into + bar) * tb.volume * gain(tb.highDb))
+                loud = low * 0.45f + mid * 0.35f + high * 0.2f
+            } else {
+                loud = b.low(into + bar) * 0.45f + b.mid(into + bar) * 0.35f + b.high(into + bar) * 0.2f
+            }
+            val hole = max(0f, 0.85f - loud)
+            holes += hole * hole / 2
+        }
+        val skipped = if (cfg.skipIntros) 0f else into * 0.03f
+        val cutShort = max(0.0, endBar - out - bars).toFloat() * 0.035f
+        val phrase = (if (out % 8 != 0) 0.25f else 0f) + (if (into % 8 != 0 && into != arrival - bars / 2) 0.25f else 0f)
+        // The moment every DJ goes for: the new bass arrives just when it is handed over.
+        val drop = if (arrival > 0 && into + bars / 2 == arrival) -0.4f else 0f
+        val short = 0.22f * (Math.log(longest.toDouble() / bars) / Math.log(2.0)).toFloat()
+        return holes * 1.6f + skipped + cutShort + phrase + drop + short
     }
 }
 

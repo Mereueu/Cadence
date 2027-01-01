@@ -3,7 +3,7 @@
 An offline music player and DJ app for Android, built with Jetpack Compose and Media3.
 Your music never leaves your phone. The app has no ads, no account and no tracking.
 
-**Current version: 2.2.1**
+**Current version: 2.2.2**
 
 ---
 
@@ -67,7 +67,8 @@ When you leave the decks, a song playing on deck B moves to the main player with
 Plays your queue as one continuous mix.
 - **Lines up the next song first.** It runs along unheard until its beats sit exactly on the beats of the song you hear, checked against the real kicks in both songs. Only then does the mix begin.
 - **Mixes with the EQ, like a DJ.** The highs and mids of the song that leaves go down while those of the new one open up, and the bass changes hands on the bar, so there is never a double bass.
-- **Picks the right place.** Mixes start on a phrase, use the outro and intro of the songs, and skip silence at the end.
+- **Picks the right place.** Mixes start on a phrase, and the bass of the next song arrives just when it is handed over. Cadence compares many possible places, so that the music never thins out during a mix.
+- **Never stops the new song.** The player that brought it in simply plays on with the rest of your queue.
 - **Knows when not to blend.** Songs too far apart in tempo change with an echo on the bar. Songs whose keys clash keep their melodies apart.
 - **Evens out** the loudness between two songs, and lets the tempo drift back to normal afterwards, too slowly to notice.
 - **Transitions:** Auto, Smooth EQ, Bass swap, Filter sweep, Echo out, Cut. Mixes of 4 to 32 bars, tempo matching up to ±12%.

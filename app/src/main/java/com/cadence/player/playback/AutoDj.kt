@@ -10,6 +10,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import com.cadence.player.audio.AnalysisManager
 import com.cadence.player.audio.DjFxProcessor
 import com.cadence.player.audio.LiveAudio
@@ -58,8 +59,8 @@ object Normalizer {
 /**
  * A two-deck DJ. While deck A (the session's player) plays the current song, deck B gets the next one ready
  * the way a DJ does in the headphones: it plays along unheard, at the same tempo, until its beats sit on top
- * of deck A's. Only then does the mix begin, on a phrase, with the EQ moves of [MixCurves]. Afterwards
- * deck A takes the song over at exactly the same place, unheard as well, and its tempo drifts back to normal.
+ * of deck A's. Only then does the mix begin, on a phrase, with the EQ moves of [MixCurves]. Afterwards the two
+ * players change roles: the one that brought the new song in simply plays on, with the rest of the queue.
  */
 @OptIn(UnstableApi::class)
 object AutoDj {
@@ -73,7 +74,7 @@ object AutoDj {
         CUT("Cut"),
     }
 
-    enum class Phase { IDLE, PLANNED, LOADING, MIXING, SETTLING, HANDOFF }
+    enum class Phase { IDLE, PLANNED, LOADING, MIXING, SETTLING }
 
     data class Config(
         val enabled: Boolean = false,
@@ -151,9 +152,6 @@ object AutoDj {
     /** How long a deck needs from "play" or "seek" to sound, learned from how far off it was the last time. */
     private var startLeadMs = 90.0
     private var seekLeadMs = 160.0
-    private var handoffAt = 0L
-    private var handoffReadyAt = 0L
-    private var handoffFadeAt = 0L
     /** The speed the person chose; after a beat-matched mix the tempo drifts back to it. */
     private var glideTo: Float? = null
     private var glideLast = 1f
@@ -301,7 +299,7 @@ object AutoDj {
     fun skipTransition() {
         val p = main ?: return
         when (phase) {
-            Phase.MIXING, Phase.SETTLING -> beginHandoff()
+            Phase.MIXING, Phase.SETTLING -> takeOver()
             Phase.PLANNED, Phase.LOADING -> {
                 skippedFor = p.currentMediaItem?.mediaId?.toLongOrNull()
                 cancelMix()
@@ -353,7 +351,6 @@ object AutoDj {
             Phase.LOADING -> cueing(p, d)
             Phase.MIXING -> mixing(p, d)
             Phase.SETTLING -> settling(p, d)
-            Phase.HANDOFF -> handoff(p, d)
         }
     }
 
@@ -508,7 +505,7 @@ object AutoDj {
     private fun cueing(p: ExoPlayer, d: ExoPlayer) {
         val pl = plan ?: return cancelMix()
         val pos = p.currentPosition
-        if (p.currentMediaItemIndex != pl.fromIndex || pos < pl.outStartMs - CUE_MS - 3000) return cancelMix()
+        if (p.currentMediaItem?.mediaId != pl.fromId.toString() || pos < pl.outStartMs - CUE_MS - 3000) return cancelMix()
         runDeckB(p, d, pl, 0f)
         if (pos < pl.outStartMs) return
         if (d.playbackState == Player.STATE_READY) {
@@ -526,12 +523,16 @@ object AutoDj {
 
     private fun mixing(p: ExoPlayer, d: ExoPlayer) {
         val pl = plan ?: return cancelMix()
-        if (p.currentMediaItemIndex == pl.toIndex) {
-            // Deck A already moved on (song ended or user skipped): hand over right away.
-            return beginHandoff()
+        val playing = p.currentMediaItem?.mediaId
+        if (playing == pl.toId.toString() && (pl.fromId != pl.toId || p.currentMediaItemIndex == pl.toIndex)) {
+            // Deck A already moved on (song ended or the person skipped): deck B is playing that song, so it takes over.
+            p.volume = 0f
+            LiveAudio.deckA.gain = 0f
+            phase = Phase.SETTLING
+            return
         }
         val pos = p.currentPosition
-        if (p.currentMediaItemIndex != pl.fromIndex || pos < pl.outStartMs - 800) return cancelMix()
+        if (playing != pl.fromId.toString() || pos < pl.outStartMs - 800) return cancelMix()
         val auto = ((pos - pl.outStartMs).toFloat() / pl.lengthMs.coerceAtLeast(1)).coerceIn(0f, 1f)
         progress = manualFader ?: auto
         openGate(d)
@@ -541,7 +542,6 @@ object AutoDj {
         val done = if (manualFader != null) progress >= 0.995f else auto >= 1f
         if (done || pos >= p.duration - 250) {
             phase = Phase.SETTLING
-            Log.i(TAG, "mix over, ${lock.errorMs?.let { "%.1f".format(it) } ?: "?"} ms off the beat")
         }
     }
 
@@ -555,94 +555,96 @@ object AutoDj {
 
     private fun settling(p: ExoPlayer, d: ExoPlayer) {
         // Fade out whatever is left of deck A and bring deck B fully in.
+        val full = SleepTimer.level
         p.volume = max(0f, p.volume - 0.06f)
-        d.volume = min(1f, d.volume + 0.06f)
+        d.volume = min(full, d.volume + 0.06f)
         LiveAudio.deckA.gain = p.volume
         LiveAudio.deckB.gain = d.volume
-        if (p.volume <= 0f && d.volume >= 1f) beginHandoff()
+        if (p.volume <= 0f && d.volume >= full) takeOver()
     }
 
-    /** Deck A loads the new song and runs along unheard until it is exactly where deck B is. */
-    private fun beginHandoff() {
+    /** Called with the new and the old main player when they change roles. */
+    internal var onMainPlayerChanged: ((ExoPlayer, ExoPlayer) -> Unit)? = null
+
+    /** True while two songs are being mixed, and the volumes belong to the mix. */
+    val isMixing: Boolean get() = phase == Phase.MIXING || phase == Phase.SETTLING
+
+    private fun takeOver() {
         val p = main ?: return
         val d = deck ?: return
         val pl = plan ?: return cancelMix()
         val userSpeed = glideTo ?: p.playbackParameters.speed
-        Decks.fxA.clearEffects()
-        Decks.fxA.wipe()
-        Decks.fxB.clearEffects()
-        p.volume = 0f
-        d.volume = 1f
-        LiveAudio.deckA.gain = 0f
-        LiveAudio.deckB.gain = 1f
-        trimA = trimB
         val speed = p.playbackParameters.speed * pl.speed
         d.runAt(speed)
-        p.playbackParameters = PlaybackParameters(speed)
+        // Where the new song is in the queue now: the queue may have been changed during the mix.
+        val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }
+        val id = pl.toId.toString()
+        val index = when {
+            ids.getOrNull(p.currentMediaItemIndex) == id && pl.fromId != pl.toId -> p.currentMediaItemIndex
+            ids.getOrNull(pl.toIndex) == id -> pl.toIndex
+            else -> ids.indexOf(id)
+        }
+        Log.i(TAG, "mix over, ${lock.errorMs?.let { "%.1f".format(it) } ?: "?"} ms off the beat")
+        trimA = trimB
+        promote(p, d, index)
         glideLast = speed
         glideTo = userSpeed.takeIf { abs(it - speed) > 0.0005f }
-        if (p.wantsToPlay && !d.playWhenReady) d.play()
-        p.seekTo(pl.toIndex, d.currentPosition + (seekLeadMs * speed).toLong())
-        bReseeks = 0
-        handoffAt = SystemClock.elapsedRealtime()
-        handoffReadyAt = 0L
-        handoffFadeAt = 0L
-        phase = Phase.HANDOFF
+        finish()
     }
 
-    private fun handoff(p: ExoPlayer, d: ExoPlayer) {
-        val pl = plan ?: return finish()
-        val now = SystemClock.elapsedRealtime()
-        if (p.currentMediaItemIndex != pl.toIndex) return finish()   // the person skipped on
-        if (!p.wantsToPlay) {
-            if (d.playWhenReady) d.pause()
-            handoffReadyAt = 0L
-            handoffAt = now
-            return
+    /**
+     * Makes deck B's player the main one, with deck A's queue around the song it is playing. Its sound goes on
+     * untouched. [index] is that song's place in the queue, or -1 to put it after the current one.
+     */
+    private fun promote(p: ExoPlayer, d: ExoPlayer, index: Int) {
+        val items = (0 until p.mediaItemCount).map { p.getMediaItemAt(it) }
+        val before = if (index >= 0) items.subList(0, index) else items.subList(0, min(items.size, p.currentMediaItemIndex + 1))
+        val after = if (index >= 0) items.subList(index + 1, items.size) else items.subList(before.size, items.size)
+        val order = if (index >= 0) shuffleOrderOf(p) else null
+        val shuffled = p.shuffleModeEnabled
+        d.addMediaItems(after)
+        d.addMediaItems(0, before)
+        if (order != null && order.size == d.mediaItemCount) d.setShuffleOrder(DefaultShuffleOrder(order, System.nanoTime()))
+        d.shuffleModeEnabled = shuffled
+        d.repeatMode = p.repeatMode
+        val playing = p.playWhenReady
+        p.playWhenReady = false
+        p.volume = 0f
+        // The phone's audio focus and the "headphones unplugged" rule go with the main player.
+        val attributes = p.audioAttributes
+        p.setAudioAttributes(attributes, false)
+        p.setHandleAudioBecomingNoisy(false)
+        d.setAudioAttributes(attributes, true)
+        d.setHandleAudioBecomingNoisy(true)
+        d.playWhenReady = playing
+        main = d
+        deck = p
+        Decks.swap()
+        onMainPlayerChanged?.invoke(d, p)
+        p.shuffleModeEnabled = false
+        p.repeatMode = Player.REPEAT_MODE_OFF
+    }
+
+    /** The order in which shuffle goes through the queue. */
+    private fun shuffleOrderOf(p: ExoPlayer): IntArray? {
+        val t = p.currentTimeline
+        if (t.isEmpty) return null
+        val out = IntArray(t.windowCount)
+        var w = t.getFirstWindowIndex(true)
+        var n = 0
+        while (w != C.INDEX_UNSET && n < out.size) {
+            out[n++] = w
+            w = t.getNextWindowIndex(w, Player.REPEAT_MODE_OFF, true)
         }
-        if (!d.playWhenReady) d.play()
-        if (handoffFadeAt != 0L) {
-            // Both decks play the same sound at the same place, so this can be quick.
-            val t = ((now - handoffFadeAt) / 50f).coerceIn(0f, 1f)
-            p.volume = t
-            d.volume = 1f - t
-            LiveAudio.deckA.gain = t
-            LiveAudio.deckB.gain = 1f - t
-            if (t >= 1f) finish()
-            return
-        }
-        val deckOver = d.playbackState == Player.STATE_ENDED || d.playbackState == Player.STATE_IDLE
-        if (p.playbackState != Player.STATE_READY) {
-            if (now - handoffAt > 8000 || deckOver) finish()
-            return
-        }
-        if (handoffReadyAt == 0L) {
-            handoffReadyAt = now
-            lock.reset(now)
-        }
-        val ahead = (p.currentPosition - d.currentPosition).toDouble()
-        val known = lock.errorMs
-        val bend = lock.update(ahead, now, 0.1, 2.5)
-        if (bend != null) p.runAt((glideLast * bend).toFloat())
-        val error = lock.errorMs
-        if (known == null && error != null) {
-            seekLeadMs = (seekLeadMs - error * 0.7).coerceIn(20.0, 600.0)
-            if (abs(error) > 250 && bReseeks < 2) {
-                bReseeks++
-                p.runAt(glideLast)
-                p.seekTo(pl.toIndex, d.currentPosition + (seekLeadMs * glideLast).toLong())
-                handoffReadyAt = 0L
-                return
-            }
-        }
-        val inPlace = error != null && abs(error) < 5 && abs(p.playbackParameters.speed - glideLast) < 0.0005f
-        if (inPlace || deckOver || now - handoffReadyAt > 8000) {
-            Log.i(TAG, "taken over after ${now - handoffAt} ms, ${error?.let { "%.1f".format(it) } ?: "?"} ms apart${if (inPlace) "" else ", not in place"}")
-        }
-        if (inPlace || deckOver || now - handoffReadyAt > 8000) {
-            p.runAt(glideLast)
-            handoffFadeAt = now
-        }
+        return out.takeIf { n == it.size }
+    }
+
+    /** Leaving the decks while deck B is the one being heard: it becomes the main player, and plays on. */
+    internal fun keepDeckB() {
+        val p = main ?: return
+        val d = deck ?: return
+        promote(p, d, -1)
+        finish()
     }
 
     private fun finish() {
@@ -652,7 +654,7 @@ object AutoDj {
         d?.clearMediaItems()
         d?.volume = 0f
         d?.playbackParameters = PlaybackParameters(1f)
-        p?.volume = 1f
+        p?.volume = SleepTimer.level
         Decks.fxA.clearEffects()
         Decks.fxB.clearEffects()
         LiveAudio.deckA.gain = 1f
@@ -682,8 +684,8 @@ object AutoDj {
         Decks.fxA.echoFeedback = 0.6f
         Decks.fxA.set(soon.first)
         Decks.fxB.set(soon.second)
-        p.volume = now.first.volume
-        d.volume = now.second.volume * gate
+        p.volume = now.first.volume * SleepTimer.level
+        d.volume = now.second.volume * gate * SleepTimer.level
         LiveAudio.deckA.gain = p.volume
         LiveAudio.deckB.gain = d.volume
     }
@@ -706,7 +708,7 @@ object AutoDj {
             plan = plan,
             progress = progress,
             manual = manualFader != null,
-            deckBPositionMs = if (phase == Phase.MIXING || phase == Phase.SETTLING || phase == Phase.HANDOFF) (d?.currentPosition ?: 0L) else 0L,
+            deckBPositionMs = if (phase == Phase.MIXING || phase == Phase.SETTLING) (d?.currentPosition ?: 0L) else 0L,
             deckBSpeed = d?.playbackParameters?.speed ?: 1f,
             note = note,
             linedUp = phase == Phase.LOADING && bStarted && lock.errorMs?.let { abs(it) < 15 } == true,

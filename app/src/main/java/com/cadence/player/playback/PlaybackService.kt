@@ -142,6 +142,16 @@ class PlaybackService : MediaLibraryService() {
 
         player.addListener(listener)
         PlaybackBridge.player = player
+        // After a mix, the player that brought the new song in becomes the main one.
+        AutoDj.onMainPlayerChanged = { now, before ->
+            before.removeListener(listener)
+            now.addListener(listener)
+            PlaybackBridge.player = now
+            mediaSession?.player = now
+            countCurrentPlay()
+            saveQueue()
+            PlayerWidget.refresh(this)
+        }
 
         val openApp = PendingIntent.getActivity(
             this,
@@ -171,6 +181,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         saveQueue()
         SleepTimer.cancel()
+        AutoDj.onMainPlayerChanged = null
         AutoDj.release()
         PlaybackBridge.player = null
         mediaSession?.run {

@@ -25,14 +25,26 @@ import com.cadence.player.audio.OutputTap
 
 /** The two decks share the same setup: DJ effects, then a tap feeding the visualizer. */
 object Decks {
-    val fxA = DjFxProcessor()
-    val fxB = DjFxProcessor()
+    @Volatile var fxA = DjFxProcessor()
+        private set
+    @Volatile var fxB = DjFxProcessor()
+        private set
     /** Sample-accurate loop engines, set when each deck's player is built. */
     /** Copies of each deck's final sound for recording a mix. */
-    val tapA = OutputTap()
-    val tapB = OutputTap()
+    @Volatile var tapA = OutputTap()
+        private set
+    @Volatile var tapB = OutputTap()
+        private set
     @Volatile var loopA: LoopingAudioSink? = null
     @Volatile var loopB: LoopingAudioSink? = null
+
+    /** Deck B's player has become deck A's and the other way round; everything that belongs to them moves along. */
+    fun swap() {
+        fxA = fxB.also { fxB = fxA }
+        tapA = tapB.also { tapB = tapA }
+        loopA = loopB.also { loopB = loopA }
+        LiveAudio.swap()
+    }
 }
 
 @OptIn(UnstableApi::class)

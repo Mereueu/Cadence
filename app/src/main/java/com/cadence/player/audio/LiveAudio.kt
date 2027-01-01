@@ -86,8 +86,14 @@ object LiveAudio {
         }
     }
 
-    val deckA = Deck()
-    val deckB = Deck()
+    @Volatile var deckA = Deck()
+        private set
+    @Volatile var deckB = Deck()
+        private set
+
+    internal fun swap() {
+        deckA = deckB.also { deckB = deckA }
+    }
 
     /** How far the tap runs ahead of what is heard (the audio track's buffer). */
     @Volatile var latencyMs = 130
