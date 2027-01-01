@@ -384,6 +384,34 @@ for label, apk in APKS:
     open_menu(); tap_text("Auto DJ"); time.sleep(2)
     shot(f"{label}-8-auto-dj")
     alive("Auto DJ")
+    if any(n[0] == "Make an auto mix" for n in nodes()):
+        # Choose every song, let it find the order, play it and mix into the next song right away.
+        tap_text("Make an auto mix"); time.sleep(2)
+        tap_text("Choose all"); shot(f"{label}-8b-pick")
+        pick = next((n for n in nodes() if n[0].startswith("Make the mix")), None)
+        if pick:
+            tap(pick[2], pick[3], 1); shot(f"{label}-8c-listening")
+            for _ in range(60):
+                if any(n[0] == "Play the mix" for n in nodes()):
+                    break
+                time.sleep(2)
+            shot(f"{label}-8d-order")
+            tap_text("Play the mix"); time.sleep(12)
+            for n in range(2):
+                if not any(x[0].lower() == "mix now" for x in nodes()):
+                    sh("shell", "input", "swipe", str(size[0] // 2), str(size[1] * 3 // 4), str(size[0] // 2), str(size[1] // 2), "400"); time.sleep(1)
+                tap_text("Mix now"); time.sleep(5); shot(f"{label}-8e-lined-up-{n + 1}")
+                for m in range(5):
+                    time.sleep(3); shot(f"{label}-8f-mixing-{n + 1}-{m + 1}")
+                time.sleep(25)
+            shot(f"{label}-8g-after")
+            for l in sh("logcat", "-d", "-v", "brief", "CadenceMix:I", "*:S").splitlines():
+                if "CadenceMix" in l:
+                    say("  " + l.split("): ", 1)[-1][:200])
+            alive("auto mix")
+        else:
+            say("  PROBLEM: could not choose songs for an auto mix")
+        open_menu(); tap_text("Auto DJ"); time.sleep(2)
     sh("shell", "input", "keyevent", "4"); time.sleep(1)
     tap_text("Home", last=True)
     tap_first("Shuffle all", "Shuffle"); time.sleep(4)

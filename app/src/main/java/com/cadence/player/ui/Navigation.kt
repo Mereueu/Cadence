@@ -49,6 +49,8 @@ sealed interface Route {
     /** Lyrics of the song that is playing. */
     data object Lyrics : Route
     data object Mixes : Route
+    /** Chosen songs, put in the best order and mixed. */
+    data object AutoMix : Route
     data class EditSong(val id: Long) : Route
 }
 

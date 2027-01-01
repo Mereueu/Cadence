@@ -3,7 +3,7 @@
 An offline music player and DJ app for Android, built with Jetpack Compose and Media3.
 Your music never leaves your phone. The app has no ads, no account and no tracking.
 
-**Current version: 2.1.0**
+**Current version: 2.2.0**
 
 ---
 
@@ -64,11 +64,17 @@ Tabs along the bottom open the rest without hiding the waveforms, the keys or th
 When you leave the decks, a song playing on deck B moves to the main player without a gap.
 
 ## Auto DJ
-Mixes your queue like a DJ:
-- **Beat-matched transitions:** tempo-matched (pitch kept), beat-aligned and phrase-aware (starts on 8-bar boundaries).
-- **Analysis on the phone:** BPM, musical key (Camelot), intro and outro, sections and a waveform for each song, computed offline. The beat grid follows kicks, snares and chord changes, so off-beat hi-hats and bass don't throw it off.
-- **Transition styles:** Auto, Blend, Bass swap, Filter sweep, Echo out and Cut.
-- **Manual control:** mix now, extend by 8 bars, skip, or take over the crossfader.
+Plays your queue as one continuous mix.
+- **Lines up the next song first.** It runs along unheard until its beats sit exactly on the beats of the song you hear, checked against the real kicks in both songs. Only then does the mix begin.
+- **Mixes with the EQ, like a DJ.** The highs and mids of the song that leaves go down while those of the new one open up, and the bass changes hands on the bar, so there is never a double bass.
+- **Picks the right place.** Mixes start on a phrase, use the outro and intro of the songs, and skip silence at the end.
+- **Knows when not to blend.** Songs too far apart in tempo change with an echo on the bar. Songs whose keys clash keep their melodies apart.
+- **Evens out** the loudness between two songs, and lets the tempo drift back to normal afterwards, too slowly to notice.
+- **Transitions:** Auto, Smooth EQ, Bass swap, Filter sweep, Echo out, Cut. Mixes of 4 to 32 bars, tempo matching up to ±12%.
+- **Live controls:** Mix now, +8 bars, Skip, and a crossfader you can take over at any time.
+
+### Auto mix
+Choose up to 200 songs, one by one or a whole playlist. Cadence listens to them and finds the best order by key, tempo and energy, then mixes them. Choose how the energy moves (build up, waves, steady, wind down), set the first song, take songs out, and play the mix or save it as a playlist.
 
 ## Listening modes
 One tap changes the queue, the screen layout and how playback behaves. Tap the mode again to get your own settings back. Nothing is based on location or sensors.

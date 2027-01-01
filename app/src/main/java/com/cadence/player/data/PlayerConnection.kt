@@ -242,6 +242,8 @@ class PlayerConnection(
 
     fun toggleShuffle() = withController { it.shuffleModeEnabled = !it.shuffleModeEnabled }
 
+    fun repeatOff() = withController { it.repeatMode = Player.REPEAT_MODE_OFF }
+
     fun cycleRepeat() = withController {
         it.repeatMode = when (it.repeatMode) {
             Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL

@@ -3,6 +3,7 @@ package com.cadence.player.playback
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
@@ -10,16 +11,12 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.cadence.player.audio.AnalysisManager
-import com.cadence.player.audio.Camelot
+import com.cadence.player.audio.DjFxProcessor
 import com.cadence.player.audio.LiveAudio
-import com.cadence.player.audio.TrackAnalysis
-import kotlin.math.PI
+import com.cadence.player.audio.WaveDetailStore
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -59,16 +56,17 @@ object Normalizer {
 }
 
 /**
- * A simplified two-deck DJ. While deck A (the session's player) plays the current song, deck B
- * preloads the next one, starts it on a phrase boundary, tempo-matched and beat-aligned, mixes
- * with the chosen transition, then hands playback back to deck A at the same position.
+ * A two-deck DJ. While deck A (the session's player) plays the current song, deck B gets the next one ready
+ * the way a DJ does in the headphones: it plays along unheard, at the same tempo, until its beats sit on top
+ * of deck A's. Only then does the mix begin, on a phrase, with the EQ moves of [MixCurves]. Afterwards
+ * deck A takes the song over at exactly the same place, unheard as well, and its tempo drifts back to normal.
  */
 @OptIn(UnstableApi::class)
 object AutoDj {
 
     enum class Style(val label: String) {
         AUTO("Auto"),
-        BLEND("Blend"),
+        BLEND("Smooth EQ"),
         BASS_SWAP("Bass swap"),
         FILTER("Filter sweep"),
         ECHO("Echo out"),
@@ -112,9 +110,18 @@ object AutoDj {
         val deckBPositionMs: Long = 0L,
         val deckBSpeed: Float = 1f,
         val note: String? = null,
+        /** The next song is running along unheard, on the beat. */
+        val linedUp: Boolean = false,
     )
 
-    private const val PRELOAD_MS = 2500L
+    private const val TAG = "CadenceMix"
+
+    /** How long before the mix the next song starts to run along. */
+    private const val CUE_MS = 9000L
+    /** Least time it takes to get a song ready and in time. */
+    private const val LEAST_CUE_MS = 3200L
+    /** EQ and filter moves are heard this much later than fader moves, because of the sound buffer. */
+    private const val FX_DELAY_MS = 170L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(State())
@@ -131,10 +138,24 @@ object AutoDj {
     private var progress = 0f
     private var manualFader: Float? = null
     private var skippedFor: Long? = null
-    private var handoffTarget = 0L
-    private var handoffStartedAt = 0L
-    private var handoffPlayAt = 0L
-    private var lastNudge = 0L
+    private val lock = BeatLock()
+    private var gridA = LocalGrid.NONE
+    private var gridB = LocalGrid.NONE
+    private var bStarted = false
+    private var bReseeks = 0
+    /** How long a deck needs from "play" or "seek" to sound, learned from how far off it was the last time. */
+    private var startLeadMs = 90.0
+    private var seekLeadMs = 160.0
+    private var handoffAt = 0L
+    private var handoffReadyAt = 0L
+    private var handoffFadeAt = 0L
+    /** The speed the person chose; after a beat-matched mix the tempo drifts back to it. */
+    private var glideTo: Float? = null
+    private var glideLast = 1f
+    private var glideAt = 0L
+    /** Turns a louder incoming song down to match, then slowly lets go. */
+    private var trimB = 1f
+    private var trimA = 1f
     private var note: String? = null
 
     fun attach(context: Context, player: ExoPlayer, audioSessionId: Int) {
@@ -233,12 +254,15 @@ object AutoDj {
         }
         val nextId = p.getMediaItemAt(nextIndex).mediaId.toLongOrNull() ?: return
         val dur = p.duration.takeIf { it != C.TIME_UNSET } ?: return
-        val base = computePlan(curId, nextId, p.currentMediaItemIndex, nextIndex, dur, config)
         val a = AnalysisManager.get(curId)
-        val pos = p.currentPosition
-        val start = a?.nextBarMs(pos + 1200) ?: (pos + 1500)
-        val length = min(base.lengthMs, max(1000L, dur - start - 300))
-        plan = base.copy(outStartMs = start, lengthMs = length)
+        val base = MixPlanner.plan(a, AnalysisManager.get(nextId), curId, nextId, p.currentMediaItemIndex, nextIndex, dur, config)
+        val from = p.currentPosition + LEAST_CUE_MS
+        val moved = base.movedTo(a?.nextBarMs(from) ?: from, a, dur)
+        if (moved == null) {
+            note = "This song is nearly over"
+            return
+        }
+        plan = moved
         skippedFor = null
         phase = Phase.PLANNED
         note = null
@@ -250,6 +274,10 @@ object AutoDj {
         val p = main ?: return
         val pl = plan ?: return
         if (phase != Phase.PLANNED && phase != Phase.LOADING && phase != Phase.MIXING) return
+        if (phase == Phase.MIXING && progress > 0.4f) {
+            note = "Too late to make this mix longer"
+            return publish()
+        }
         val a = AnalysisManager.get(pl.fromId)
         val add = ((a?.barMs ?: 2000.0) * bars).toLong()
         val dur = p.duration
@@ -266,10 +294,7 @@ object AutoDj {
     fun skipTransition() {
         val p = main ?: return
         when (phase) {
-            Phase.MIXING, Phase.SETTLING -> {
-                deck?.playbackParameters = PlaybackParameters(1f)
-                beginHandoff()
-            }
+            Phase.MIXING, Phase.SETTLING -> beginHandoff()
             Phase.PLANNED, Phase.LOADING -> {
                 skippedFor = p.currentMediaItem?.mediaId?.toLongOrNull()
                 cancelMix()
@@ -293,40 +318,63 @@ object AutoDj {
 
     // ------------------------------------------------------------------ engine
 
+    /** Playing, or about to: not paused by the person, a call or another app. */
+    private val ExoPlayer.wantsToPlay: Boolean
+        get() = playWhenReady && playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+
+    private fun ExoPlayer.runAt(speed: Float) {
+        if (abs(playbackParameters.speed - speed) > 0.0002f) playbackParameters = PlaybackParameters(speed)
+    }
+
     private fun tick() {
         val p = main ?: return
         val d = deck ?: return
-        // Loudness normalisation for the current song (and the incoming one while mixing).
-        Decks.fxA.gain = Normalizer.gainFor(p.currentMediaItem?.mediaId?.toLongOrNull())
-        if (suspended) return
-        if (phase != Phase.IDLE && phase != Phase.PLANNED) Decks.fxB.gain = Normalizer.gainFor(plan?.toId)
+        // Loudness: normalisation if it is on, and the match between two songs in a mix.
+        Decks.fxA.gain = Normalizer.gainFor(p.currentMediaItem?.mediaId?.toLongOrNull()) * trimA
+        if (suspended) {
+            trimA = 1f
+            glideTo = null
+            return
+        }
+        if (phase != Phase.IDLE && phase != Phase.PLANNED) Decks.fxB.gain = Normalizer.gainFor(plan?.toId) * trimB
         when (phase) {
-            Phase.IDLE, Phase.PLANNED -> planAndPreload(p, d)
-            Phase.LOADING -> {
-                val pl = plan ?: return cancelMix()
-                if (p.currentMediaItemIndex != pl.fromIndex) return cancelMix()
-                val pos = p.currentPosition
-                if (pos >= pl.outStartMs && d.playbackState == Player.STATE_READY) {
-                    if (p.isPlaying) {
-                        d.play()
-                        phase = Phase.MIXING
-                    }
-                } else if (pos >= pl.outStartMs + 2500) {
-                    // The next song didn't load in time; fall back to a normal track change.
-                    cancelMix()
-                }
+            Phase.IDLE, Phase.PLANNED -> {
+                glide(p)
+                if (trimA < 1f) trimA = min(1f, trimA + 0.0025f)
+                planAndPreload(p, d)
             }
+            Phase.LOADING -> cueing(p, d)
             Phase.MIXING -> mixing(p, d)
             Phase.SETTLING -> settling(p, d)
             Phase.HANDOFF -> handoff(p, d)
         }
     }
 
+    /** After a mix: back to the song's own tempo in steps too small to hear. */
+    private fun glide(p: ExoPlayer) {
+        val target = glideTo ?: return
+        val now = SystemClock.elapsedRealtime()
+        val speed = p.playbackParameters.speed
+        if (abs(speed - glideLast) > 0.0005f) {   // someone chose another speed meanwhile
+            glideTo = null
+            return
+        }
+        if (now - glideAt < 600 || !p.isPlaying) return
+        glideAt = now
+        val step = 0.002f
+        glideLast = if (abs(target - speed) <= step) target else speed + if (target > speed) step else -step
+        p.playbackParameters = PlaybackParameters(glideLast)
+        if (glideLast == target) glideTo = null
+    }
+
     private fun planAndPreload(p: ExoPlayer, d: ExoPlayer) {
         if (!config.enabled) {
-            plan = null
-            phase = Phase.IDLE
-            return
+            // "Mix now" works without Auto DJ being on as well: its plan is kept.
+            if (phase != Phase.PLANNED || plan?.fromIndex != p.currentMediaItemIndex) {
+                plan = null
+                phase = Phase.IDLE
+                return
+            }
         }
         val curId = p.currentMediaItem?.mediaId?.toLongOrNull()
         val nextIndex = p.nextMediaItemIndex
@@ -343,28 +391,128 @@ object AutoDj {
             return
         }
         AnalysisManager.requestUrgent(curId, nextId)
+        val a = AnalysisManager.get(curId)
+        val b = AnalysisManager.get(nextId)
         val existing = plan
-        val analysedNow = AnalysisManager.get(curId) != null && AnalysisManager.get(nextId) != null
         if (existing == null || existing.fromId != curId || existing.toId != nextId ||
-            existing.fromIndex != p.currentMediaItemIndex || (!existing.analysed && analysedNow)
+            existing.fromIndex != p.currentMediaItemIndex || (!existing.analysed && a != null && b != null)
         ) {
-            plan = computePlan(curId, nextId, p.currentMediaItemIndex, nextIndex, dur, config)
+            if (!config.enabled) {
+                plan = null
+                phase = Phase.IDLE
+                return
+            }
+            plan = MixPlanner.plan(a, b, curId, nextId, p.currentMediaItemIndex, nextIndex, dur, config)
         }
         phase = Phase.PLANNED
-        val pl = plan ?: return
+        var pl = plan ?: return
         val pos = p.currentPosition
-        if (p.isPlaying && pos >= pl.outStartMs - PRELOAD_MS && pos < pl.outStartMs + pl.lengthMs) {
-            d.setMediaItem(p.getMediaItemAt(pl.toIndex))
-            d.volume = 0f
-            d.playbackParameters = PlaybackParameters(pl.speed)
-            d.prepare()
-            d.seekTo(pl.inStartMs)
-            d.playWhenReady = false
-            Decks.fxB.clearEffects()
-            manualFader = null
-            applyMix(0f, pl, p, d)
-            d.volume = 0f
-            phase = Phase.LOADING
+        if (pos < pl.outStartMs - 60_000) return
+        WaveDetailStore.request(curId)
+        WaveDetailStore.request(nextId)
+        if (!p.isPlaying || pos < pl.outStartMs - CUE_MS) return
+        if (pos > pl.outStartMs - LEAST_CUE_MS + 200) {
+            // The person jumped close to the end, or past the planned place: mix on a later bar if there is room.
+            val from = pos + LEAST_CUE_MS
+            pl = pl.movedTo(a?.nextBarMs(from) ?: from, a, dur) ?: return
+            plan = pl
+        }
+        val waves = WaveDetailStore.waves.value
+        gridA = a?.let { LocalGrid.of(it, waves[curId], pl.outStartMs, pl.outStartMs + pl.lengthMs) } ?: LocalGrid.NONE
+        gridB = b?.let { LocalGrid.of(it, waves[nextId], max(0L, pl.inStartMs), pl.inStartMs + (pl.lengthMs * pl.speed).toLong()) } ?: LocalGrid.NONE
+        trimB = if (a == null || b == null || Normalizer.enabled) 1f else (a.loudness / b.loudness.coerceAtLeast(0.01f)).coerceIn(0.6f, 1f)
+        if (glideTo == null) glideLast = p.playbackParameters.speed
+        bStarted = false
+        bReseeks = 0
+        Decks.fxB.clearEffects()
+        Decks.fxB.wipe()
+        manualFader = null
+        progress = 0f
+        d.volume = 0f
+        LiveAudio.deckB.gain = 0f
+        d.playWhenReady = false
+        d.playbackParameters = PlaybackParameters(p.playbackParameters.speed * pl.speed)
+        d.setMediaItem(p.getMediaItemAt(pl.toIndex), max(0L, (placeInB(pl, pos) + 1200 * pl.speed).toLong()))
+        d.prepare()
+        phase = Phase.LOADING
+    }
+
+    /** Where deck B belongs while deck A is at [posA]. */
+    private fun placeInB(pl: Plan, posA: Long): Double = pl.inStartMs + (posA - pl.outStartMs) * pl.speed.toDouble()
+
+    /** How many ms deck B is ahead of where it should be. */
+    private fun aheadMs(pl: Plan, posA: Long, posB: Long): Double {
+        val rough = posB - placeInB(pl, posA)
+        val a = AnalysisManager.get(pl.fromId)
+        val b = AnalysisManager.get(pl.toId)
+        if (!pl.beatMatched || a == null || b == null || abs(rough) > b.beatMs / 2) return rough
+        val ratio = DjMath.beatRatio((b.bpm * pl.speed).toDouble(), a.bpm.toDouble()) ?: return rough
+        return -DjMath.phaseError(gridB.beatAt(b, posB.toDouble()), gridA.beatAt(a, posA.toDouble()), ratio) * b.beatMs
+    }
+
+    /** Starts deck B at the right moment, pauses it along with deck A, and keeps it in time. */
+    private fun runDeckB(p: ExoPlayer, d: ExoPlayer, pl: Plan, heard: Float) {
+        val now = SystemClock.elapsedRealtime()
+        val speed = p.playbackParameters.speed * pl.speed
+        if (!p.wantsToPlay) {
+            if (d.playWhenReady) {
+                d.pause()
+                d.runAt(speed)
+            }
+            lock.reset(now)
+            return
+        }
+        if (!p.isPlaying || d.playbackState != Player.STATE_READY) return
+        val posA = p.currentPosition
+        if (!bStarted) {
+            if (placeInB(pl, posA) + startLeadMs * speed >= d.currentPosition) {
+                d.play()
+                bStarted = true
+                lock.reset(now)
+            }
+            return
+        }
+        if (!d.playWhenReady) {
+            d.play()
+            lock.reset(now)
+            return
+        }
+        // A mix without matched beats only has to start at the right moment.
+        if (!pl.beatMatched && heard > 0.02f) return
+        val known = lock.errorMs
+        val ahead = aheadMs(pl, posA, d.currentPosition)
+        // Unheard, a firm push; on the air, one that nobody notices.
+        lock.update(ahead, now, if (heard < 0.02f) 0.09 else if (heard < 0.25f) 0.02 else 0.004, if (heard < 0.02f) 3.0 else 7.0)
+            ?.let { d.runAt((speed * it).toFloat()) }
+        val error = lock.errorMs
+        if (known == null && error != null) {
+            if (bReseeks == 0) startLeadMs = (startLeadMs - error * 0.7).coerceIn(0.0, 400.0)
+            else seekLeadMs = (seekLeadMs - error * 0.7).coerceIn(20.0, 600.0)
+            if (abs(error) > 250 && heard < 0.02f && bReseeks < 2) {
+                bReseeks++
+                d.seekTo(max(0L, (placeInB(pl, posA) + seekLeadMs * speed).toLong()))
+                d.runAt(speed)
+                lock.reset(now)
+            }
+        }
+    }
+
+    private fun cueing(p: ExoPlayer, d: ExoPlayer) {
+        val pl = plan ?: return cancelMix()
+        val pos = p.currentPosition
+        if (p.currentMediaItemIndex != pl.fromIndex || pos < pl.outStartMs - CUE_MS - 3000) return cancelMix()
+        runDeckB(p, d, pl, 0f)
+        if (pos < pl.outStartMs) return
+        if (d.playbackState == Player.STATE_READY) {
+            if (p.isPlaying) {
+                phase = Phase.MIXING
+                val off = lock.errorMs?.let { "%.1f ms off the beat".format(it) } ?: "not lined up"
+                Log.i(TAG, "mix starts: ${pl.style}, ${pl.bars} bars, speed ${"%.4f".format(pl.speed)}, $off")
+            }
+        } else if (pos >= pl.outStartMs + 2500) {
+            // The next song didn't load in time; fall back to a normal track change.
+            skippedFor = pl.fromId
+            cancelMix()
         }
     }
 
@@ -374,73 +522,110 @@ object AutoDj {
             // Deck A already moved on (song ended or user skipped): hand over right away.
             return beginHandoff()
         }
-        if (p.currentMediaItemIndex != pl.fromIndex) return cancelMix()
-        if (!p.isPlaying) {
-            if (d.isPlaying) d.pause()
-            return
-        } else if (!d.isPlaying && d.playbackState == Player.STATE_READY) {
-            d.play()
-        }
         val pos = p.currentPosition
+        if (p.currentMediaItemIndex != pl.fromIndex || pos < pl.outStartMs - 800) return cancelMix()
         val auto = ((pos - pl.outStartMs).toFloat() / pl.lengthMs.coerceAtLeast(1)).coerceIn(0f, 1f)
         progress = manualFader ?: auto
-        applyMix(progress, pl, p, d)
-        if (pl.beatMatched) nudge(p, d, pl)
+        applyMix(pl, p, d)
+        runDeckB(p, d, pl, d.volume)
+        if (!p.wantsToPlay) return
         val done = if (manualFader != null) progress >= 0.995f else auto >= 1f
         if (done || pos >= p.duration - 250) {
             phase = Phase.SETTLING
+            Log.i(TAG, "mix over, ${lock.errorMs?.let { "%.1f".format(it) } ?: "?"} ms off the beat")
         }
     }
 
     private fun settling(p: ExoPlayer, d: ExoPlayer) {
-        // Fade out whatever is left of deck A (e.g. an echo tail), then bring deck B back to normal speed.
-        p.volume = max(0f, p.volume - 0.05f)
+        // Fade out whatever is left of deck A and bring deck B fully in.
+        p.volume = max(0f, p.volume - 0.06f)
+        d.volume = min(1f, d.volume + 0.06f)
         LiveAudio.deckA.gain = p.volume
-        d.volume = 1f
-        LiveAudio.deckB.gain = 1f
-        val s = d.playbackParameters.speed
-        if (abs(s - 1f) > 0.002f) {
-            val step = min(0.0015f, abs(1f - s))
-            d.playbackParameters = PlaybackParameters(s + if (s < 1f) step else -step)
-        } else if (p.volume <= 0f) {
-            d.playbackParameters = PlaybackParameters(1f)
-            beginHandoff()
-        }
+        LiveAudio.deckB.gain = d.volume
+        if (p.volume <= 0f && d.volume >= 1f) beginHandoff()
     }
 
+    /** Deck A loads the new song and runs along unheard until it is exactly where deck B is. */
     private fun beginHandoff() {
         val p = main ?: return
         val d = deck ?: return
         val pl = plan ?: return cancelMix()
+        val userSpeed = glideTo ?: p.playbackParameters.speed
         Decks.fxA.clearEffects()
+        Decks.fxA.wipe()
+        Decks.fxB.clearEffects()
         p.volume = 0f
-        LiveAudio.deckA.gain = 0f
         d.volume = 1f
-        handoffTarget = d.currentPosition + 350
-        p.playWhenReady = false
-        p.seekTo(pl.toIndex, handoffTarget)
-        handoffStartedAt = SystemClock.elapsedRealtime()
-        handoffPlayAt = 0L
+        LiveAudio.deckA.gain = 0f
+        LiveAudio.deckB.gain = 1f
+        trimA = trimB
+        val speed = p.playbackParameters.speed * pl.speed
+        d.runAt(speed)
+        p.playbackParameters = PlaybackParameters(speed)
+        glideLast = speed
+        glideTo = userSpeed.takeIf { abs(it - speed) > 0.0005f }
+        if (p.wantsToPlay && !d.playWhenReady) d.play()
+        p.seekTo(pl.toIndex, d.currentPosition + (seekLeadMs * speed).toLong())
+        bReseeks = 0
+        handoffAt = SystemClock.elapsedRealtime()
+        handoffReadyAt = 0L
+        handoffFadeAt = 0L
         phase = Phase.HANDOFF
     }
 
     private fun handoff(p: ExoPlayer, d: ExoPlayer) {
+        val pl = plan ?: return finish()
         val now = SystemClock.elapsedRealtime()
-        if (handoffPlayAt == 0L) {
-            val ready = p.playbackState == Player.STATE_READY
-            val deckThere = d.currentPosition >= handoffTarget - 15 || !d.isPlaying
-            if ((ready && deckThere) || now - handoffStartedAt > 5000) {
-                p.play()
-                handoffPlayAt = now
-            }
+        if (p.currentMediaItemIndex != pl.toIndex) return finish()   // the person skipped on
+        if (!p.wantsToPlay) {
+            if (d.playWhenReady) d.pause()
+            handoffReadyAt = 0L
+            handoffAt = now
             return
         }
-        val t = ((now - handoffPlayAt) / 140f).coerceIn(0f, 1f)
-        p.volume = t
-        d.volume = 1f - t
-        LiveAudio.deckA.gain = t
-        LiveAudio.deckB.gain = 1f - t
-        if (t >= 1f) finish()
+        if (!d.playWhenReady) d.play()
+        if (handoffFadeAt != 0L) {
+            // Both decks play the same sound at the same place, so this can be quick.
+            val t = ((now - handoffFadeAt) / 50f).coerceIn(0f, 1f)
+            p.volume = t
+            d.volume = 1f - t
+            LiveAudio.deckA.gain = t
+            LiveAudio.deckB.gain = 1f - t
+            if (t >= 1f) finish()
+            return
+        }
+        val deckOver = d.playbackState == Player.STATE_ENDED || d.playbackState == Player.STATE_IDLE
+        if (p.playbackState != Player.STATE_READY) {
+            if (now - handoffAt > 8000 || deckOver) finish()
+            return
+        }
+        if (handoffReadyAt == 0L) {
+            handoffReadyAt = now
+            lock.reset(now)
+        }
+        val ahead = (p.currentPosition - d.currentPosition).toDouble()
+        val known = lock.errorMs
+        val bend = lock.update(ahead, now, 0.1, 2.5)
+        if (bend != null) p.runAt((glideLast * bend).toFloat())
+        val error = lock.errorMs
+        if (known == null && error != null) {
+            seekLeadMs = (seekLeadMs - error * 0.7).coerceIn(20.0, 600.0)
+            if (abs(error) > 250 && bReseeks < 2) {
+                bReseeks++
+                p.runAt(glideLast)
+                p.seekTo(pl.toIndex, d.currentPosition + (seekLeadMs * glideLast).toLong())
+                handoffReadyAt = 0L
+                return
+            }
+        }
+        val inPlace = error != null && abs(error) < 5 && abs(p.playbackParameters.speed - glideLast) < 0.0005f
+        if (inPlace || deckOver || now - handoffReadyAt > 6000) {
+            Log.i(TAG, "taken over after ${now - handoffAt} ms, ${error?.let { "%.1f".format(it) } ?: "?"} ms apart${if (inPlace) "" else ", not in place"}")
+        }
+        if (inPlace || deckOver || now - handoffReadyAt > 6000) {
+            p.runAt(glideLast)
+            handoffFadeAt = now
+        }
     }
 
     private fun finish() {
@@ -458,6 +643,7 @@ object AutoDj {
         manualFader = null
         plan = null
         progress = 0f
+        bStarted = false
         phase = Phase.IDLE
     }
 
@@ -465,130 +651,32 @@ object AutoDj {
         finish()
     }
 
-    /** Small tempo corrections that keep deck B's beats on top of deck A's. */
-    private fun nudge(p: ExoPlayer, d: ExoPlayer, pl: Plan) {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastNudge < 250) return
-        lastNudge = now
-        val a = AnalysisManager.get(pl.fromId) ?: return
-        val b = AnalysisManager.get(pl.toId) ?: return
-        val direct = abs(b.bpm * pl.speed - a.bpm) < 1.5f
-        if (!direct) return
-        val fa = frac(a.beatAt(p.currentPosition))
-        val fb = frac(b.beatAt(d.currentPosition))
-        var err = fb - fa
-        if (err > 0.5) err -= 1.0
-        if (err < -0.5) err += 1.0
-        val target = if (abs(err) < 0.012) pl.speed else (pl.speed * (1 - (err * 0.2).coerceIn(-0.03, 0.03))).toFloat()
-        if (abs(d.playbackParameters.speed - target) > 0.0005f) d.playbackParameters = PlaybackParameters(target)
-    }
-
-    private fun frac(v: Double): Double = v - Math.floor(v)
-
     // ------------------------------------------------------------------ transitions
 
-    private fun smooth(edge0: Float, edge1: Float, x: Float): Float {
-        val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
-        return t * t * (3 - 2 * t)
+    private fun applyMix(pl: Plan, p: ExoPlayer, d: ExoPlayer) {
+        val beats = max(pl.bars, 1) * 4
+        val clash = (pl.keyScore ?: 1f) < 0.5f
+        val now = MixCurves.at(pl.style, progress, beats, clash)
+        val early = if (manualFader != null) progress else progress + FX_DELAY_MS.toFloat() / pl.lengthMs.coerceAtLeast(1)
+        val soon = MixCurves.at(pl.style, early, beats, clash)
+        Decks.fxA.echoDelayMs = ((AnalysisManager.get(pl.fromId)?.beatMs ?: 500.0) * 0.75 / p.playbackParameters.speed).toFloat()
+        Decks.fxA.echoFeedback = 0.6f
+        Decks.fxA.set(soon.first)
+        Decks.fxB.set(soon.second)
+        p.volume = now.first.volume
+        d.volume = now.second.volume
+        LiveAudio.deckA.gain = p.volume
+        LiveAudio.deckB.gain = d.volume
     }
 
-    private fun applyMix(prog: Float, pl: Plan, p: ExoPlayer, d: ExoPlayer) {
-        val fa = Decks.fxA
-        val fb = Decks.fxB
-        var va = cos(prog * PI / 2).toFloat()
-        var vb = sin(prog * PI / 2).toFloat()
-        when (pl.style) {
-            Style.AUTO, Style.BLEND -> Unit
-            Style.BASS_SWAP -> {
-                // Bring B in without bass, swap the bass at the halfway point, then fade A.
-                vb = if (prog < 0.5f) sin(prog * PI).toFloat() else 1f
-                va = if (prog < 0.5f) 1f else cos((prog - 0.5f) * PI).toFloat()
-                fb.bassKill = 1f - smooth(0.42f, 0.55f, prog)
-                fa.bassKill = smooth(0.45f, 0.58f, prog)
-            }
-            Style.FILTER -> {
-                fa.highPassHz = if (prog < 0.05f) 0f else (20.0 * Math.pow(120.0, prog.toDouble())).toFloat()
-                fb.lowPassHz = if (prog > 0.97f) 20000f else (220.0 * Math.pow(90.0, prog.toDouble())).toFloat()
-            }
-            Style.ECHO -> {
-                val a = AnalysisManager.get(pl.fromId)
-                fa.echoDelayMs = ((a?.beatMs ?: 500.0) * 0.75).toFloat()
-                fa.echoFeedback = 0.55f
-                fa.echoWet = if (prog < 0.45f) 0f else 0.7f
-                fa.dryGain = 1f - smooth(0.5f, 0.62f, prog)
-                va = 1f
-                vb = smooth(0.35f, 0.75f, prog)
-            }
-            Style.CUT -> {
-                va = 1f - prog
-                vb = prog
-            }
-        }
-        p.volume = va
-        d.volume = vb
-        LiveAudio.deckA.gain = va
-        LiveAudio.deckB.gain = vb
-    }
-
-    private fun autoStyle(a: TrackAnalysis, b: TrackAnalysis, matched: Boolean, keyScore: Float, introBars: Int, outroBars: Int): Style = when {
-        !matched -> if (introBars >= 4) Style.BLEND else Style.ECHO
-        keyScore < 0.5f -> Style.FILTER
-        introBars >= 8 && outroBars >= 8 -> Style.BASS_SWAP
-        else -> Style.BLEND
-    }
-
-    private fun computePlan(curId: Long, nextId: Long, fromIndex: Int, toIndex: Int, durA: Long, cfg: Config): Plan {
-        val a = AnalysisManager.get(curId)
-        val b = AnalysisManager.get(nextId)
-        if (a == null || b == null) {
-            val len = 6000L
-            return Plan(
-                fromId = curId, toId = nextId, fromIndex = fromIndex, toIndex = toIndex,
-                outStartMs = max(0L, durA - len - 400), lengthMs = len, inStartMs = 0L, speed = 1f,
-                style = if (cfg.style == Style.AUTO) Style.BLEND else cfg.style, bars = 0,
-                beatMatched = false, keyScore = null, analysed = false,
-            )
-        }
-        val barA = a.barMs
-        val ratio = Camelot.tempoRatio(b.bpm, a.bpm)
-        val matched = cfg.beatMatch && abs(ratio - 1f) <= cfg.maxTempoPct / 100f
-        val speed = if (matched) ratio else 1f
-        val keyScore = Camelot.compatibility(a.keyIndex, b.keyIndex)
-        val outroBarsA = ((durA - a.outroStartMs) / barA).toInt()
-        val introBarsB = if (b.introEndMs > 0) ((b.introEndMs - b.firstDownbeatMs) / b.barMs).roundToInt() else 0
-        var bars = cfg.maxBars
-        if (outroBarsA >= 4) bars = min(bars, outroBarsA)
-        if (introBarsB >= 4) bars = min(bars, introBarsB)
-        if (!matched) bars = min(bars, 8)
-        bars = listOf(32, 16, 8, 4).firstOrNull { it <= max(bars, 4) } ?: 4
-        val style = if (cfg.style == Style.AUTO) autoStyle(a, b, matched, keyScore, introBarsB, outroBarsA) else cfg.style
-        val lengthMs = if (style == Style.CUT) a.beatMs.toLong() else (bars * barA).toLong()
-
-        // Out point: the start of A's outro on a phrase boundary, so the mix fills the outro.
-        val latest = durA - lengthMs - 300
-        var outStart = if (a.outroStartMs < durA - barA * 4) a.snapToPhrase(a.outroStartMs, 8) else a.snapToPhrase(latest, 4)
-        if (outStart > latest) {
-            outStart = a.snapToPhrase(latest, 4)
-            if (outStart > latest) outStart = (outStart - barA * 4).toLong()
-        }
-        if (outStart < durA / 2) outStart = max(outStart, (a.firstDownbeatMs + Math.floor((latest - a.firstDownbeatMs) / barA) * barA).toLong())
-        outStart = outStart.coerceIn(0L, max(0L, latest))
-
-        // In point: start B so that its intro ends exactly when the mix ends (its drop lands after A is gone).
-        val wantIn = when {
-            cfg.skipIntros && b.introEndMs > 0 -> b.introEndMs
-            b.introEndMs > 0 -> b.introEndMs - (bars * b.barMs).toLong()
-            else -> b.firstDownbeatMs
-        }
-        val barsFromFirst = Math.round((max(wantIn, b.firstDownbeatMs) - b.firstDownbeatMs) / b.barMs)
-        val inStart = (b.firstDownbeatMs + barsFromFirst * b.barMs).toLong()
-
-        return Plan(
-            fromId = curId, toId = nextId, fromIndex = fromIndex, toIndex = toIndex,
-            outStartMs = outStart, lengthMs = lengthMs, inStartMs = inStart, speed = speed,
-            style = style, bars = if (style == Style.CUT) 0 else bars,
-            beatMatched = matched, keyScore = keyScore, analysed = true,
-        )
+    private fun DjFxProcessor.set(t: Tone) {
+        eqLowDb = t.lowDb
+        eqMidDb = t.midDb
+        eqHighDb = t.highDb
+        highPassHz = t.highPassHz
+        lowPassHz = t.lowPassHz
+        echoWet = t.echoWet
+        dryGain = t.dry
     }
 
     private fun publish() {
@@ -602,6 +690,7 @@ object AutoDj {
             deckBPositionMs = if (phase == Phase.MIXING || phase == Phase.SETTLING || phase == Phase.HANDOFF) (d?.currentPosition ?: 0L) else 0L,
             deckBSpeed = d?.playbackParameters?.speed ?: 1f,
             note = note,
+            linedUp = phase == Phase.LOADING && bStarted && lock.errorMs?.let { abs(it) < 15 } == true,
         )
     }
 }

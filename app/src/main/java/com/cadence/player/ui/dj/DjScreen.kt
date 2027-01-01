@@ -60,6 +60,7 @@ import com.cadence.player.audio.WaveData
 import com.cadence.player.audio.WaveDetailStore
 import com.cadence.player.data.Song
 import com.cadence.player.playback.AutoDj
+import com.cadence.player.playback.MixCurves
 import com.cadence.player.ui.LocalActions
 import com.cadence.player.ui.components.ArtImage
 import com.cadence.player.ui.components.MinimalButton
@@ -137,15 +138,13 @@ fun DjScreen(vm: MusicViewModel, onBack: () -> Unit) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Hair))
 
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
-            MinimalButton(
-                "Open DJ decks",
-                null,
-                { actions.openDecks() },
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                primary = true,
-            )
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MinimalButton("Make an auto mix", null, { actions.navigate(com.cadence.player.ui.Route.AutoMix) }, Modifier.weight(1f), primary = true)
+                MinimalButton("Open DJ decks", null, { actions.openDecks() }, Modifier.weight(1f))
+            }
             DeckCard("NOW", current, a, current?.let { waves[it.id] }, clockA, dj, isDeckA = true, working = working)
             MixInfo(dj, a, b)
+            if (dj.phase == AutoDj.Phase.MIXING) dj.plan?.let { EqMoves(it, dj.progress) }
             DeckCard("NEXT", nextSong, b, nextSong?.let { waves[it.id] }, clockB, dj, isDeckA = false, working = working)
 
             // ---- Crossfader ----
@@ -198,7 +197,7 @@ fun DjScreen(vm: MusicViewModel, onBack: () -> Unit) {
                 AutoDj.updateConfig { if (i == 0) it.copy(beatMatch = false) else it.copy(beatMatch = true, maxTempoPct = tempos[i]) }
             }
             Text(
-                "Tempo is changed without changing pitch. Songs further apart than the limit are blended without matching.",
+                "Tempo is changed without changing pitch, and drifts back to normal after the mix. Songs further apart than the limit change with an echo instead.",
                 style = MaterialTheme.typography.bodySmall,
                 color = CadenceColors.TextTertiary,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
@@ -337,6 +336,8 @@ private fun MixInfo(dj: AutoDj.State, a: TrackAnalysis?, b: TrackAnalysis?) {
             !dj.config.enabled -> "Auto DJ is off — songs change normally"
             plan == null -> "Waiting for a next song"
             dj.phase == AutoDj.Phase.MIXING -> "Mixing · ${plan.style.label}${if (plan.bars > 0) " · ${plan.bars} bars" else ""}"
+            dj.phase == AutoDj.Phase.LOADING && dj.linedUp -> if (plan.beatMatched) "Next song is on the beat, ready to mix" else "Next song is ready"
+            dj.phase == AutoDj.Phase.LOADING -> "Lining up the next song"
             dj.phase == AutoDj.Phase.SETTLING || dj.phase == AutoDj.Phase.HANDOFF -> "Finishing the mix"
             else -> "Next mix at ${formatDuration(plan.outStartMs)} · ${plan.style.label}${if (plan.bars > 0) " · ${plan.bars} bars" else ""}"
         }
@@ -346,9 +347,9 @@ private fun MixInfo(dj: AutoDj.State, a: TrackAnalysis?, b: TrackAnalysis?) {
             val keyText = when {
                 keyScore >= 0.85f -> "keys compatible"
                 keyScore >= 0.55f -> "keys OK"
-                else -> "keys clash (filtered)"
+                else -> "keys differ, melodies kept apart"
             }
-            val tempoText = if (plan.beatMatched) "beat-matched ${if (plan.speed >= 1f) "+" else ""}${"%.1f".format((plan.speed - 1f) * 100)}%" else "tempo too far apart, blended"
+            val tempoText = if (plan.beatMatched) "beat-matched ${if (plan.speed >= 1f) "+" else ""}${"%.1f".format((plan.speed - 1f) * 100)}%" else if (dj.config.beatMatch) "tempo too far apart, echo out" else "not beat-matched"
             Text(
                 "${a.camelot} → ${b.camelot} · $keyText · $tempoText",
                 style = MaterialTheme.typography.bodySmall,
@@ -359,6 +360,28 @@ private fun MixInfo(dj: AutoDj.State, a: TrackAnalysis?, b: TrackAnalysis?) {
         }
         Spacer(Modifier.height(8.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(Hair))
+    }
+}
+
+/** The two mixer channels during a mix: what is let through of the lows, mids and highs of each song. */
+@Composable
+private fun EqMoves(plan: AutoDj.Plan, progress: Float) {
+    val (a, b) = MixCurves.at(plan.style, progress, plan.bars.coerceAtLeast(1) * 4, (plan.keyScore ?: 1f) < 0.5f)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+        for ((name, t) in listOf("A" to a, "B" to b)) Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // A filter takes away from one end.
+            val lowCut = if (t.highPassHz > 20f) (t.highPassHz / 400f).coerceIn(0f, 1f) else 0f
+            val highCut = if (t.lowPassHz < 19_000f) (1f - t.lowPassHz / 12_000f).coerceIn(0f, 1f) else 0f
+            for ((band, v) in listOf("LOW" to (1 + t.lowDb / 36f) * (1 - lowCut), "MID" to 1 + t.midDb / 36f, "HIGH" to (1 + t.highDb / 36f) * (1 - highCut))) {
+                val level = (v * t.volume * t.dry).coerceIn(0f, 1f)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("$name $band", style = MaterialTheme.typography.labelSmall, color = Dim, modifier = Modifier.width(52.dp))
+                    Box(Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(50)).background(Hair)) {
+                        Box(Modifier.fillMaxWidth(level).height(5.dp).background(MaterialTheme.colorScheme.primary))
+                    }
+                }
+            }
+        }
     }
 }
 

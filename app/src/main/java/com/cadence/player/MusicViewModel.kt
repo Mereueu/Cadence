@@ -29,7 +29,11 @@ import com.cadence.player.audio.Camelot
 import com.cadence.player.audio.TrackAnalysis
 import com.cadence.player.playback.ArtworkLoader
 import com.cadence.player.playback.AutoDj
+import com.cadence.player.playback.MixOrder
+import com.cadence.player.playback.MixPlanner
+import com.cadence.player.playback.MixShape
 import com.cadence.player.playback.AudioEffects
+import com.cadence.player.playback.PlaybackNotices
 import com.cadence.player.playback.SleepTimer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -45,6 +49,19 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+
+/** Songs in the order found for them, with what happens between each two. */
+data class AutoMix(
+    val songs: List<Song>,
+    val steps: List<AutoDj.Plan>,
+    val keys: List<String>,
+    val tempos: List<Float>,
+    val shape: MixShape,
+    /** The opening song the person asked for. */
+    val first: Long?,
+    val lengthMs: Long,
+    val leftOut: List<Song>,
+)
 
 enum class QueueOrder(val label: String) {
     TITLE("Title"),
@@ -348,6 +365,102 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         return result + rest.filter { it.id != start.id }
     }
 
+    // ---- Auto mix: a set of chosen songs in the best order ----
+
+    private val _autoMixPicks = MutableStateFlow<List<Long>>(emptyList())
+    val autoMixPicks: StateFlow<List<Long>> = _autoMixPicks.asStateFlow()
+    private val _autoMix = MutableStateFlow<AutoMix?>(null)
+    val autoMix: StateFlow<AutoMix?> = _autoMix.asStateFlow()
+    /** Songs listened to, of how many; null when nothing is being made. */
+    private val _autoMixProgress = MutableStateFlow<Pair<Int, Int>?>(null)
+    val autoMixProgress: StateFlow<Pair<Int, Int>?> = _autoMixProgress.asStateFlow()
+    private var autoMixJob: Job? = null
+
+    /** False when not all of them fit. */
+    fun pickForMix(ids: List<Long>, on: Boolean): Boolean {
+        val now = _autoMixPicks.value
+        if (!on) {
+            val gone = ids.toHashSet()
+            _autoMixPicks.value = now.filter { it !in gone }
+            return true
+        }
+        val all = (now + ids).distinct()
+        _autoMixPicks.value = all.take(MAX_MIX)
+        return all.size <= MAX_MIX
+    }
+
+    fun makeAutoMix() {
+        val songs = _autoMixPicks.value.mapNotNull { library.value.byId[it] }
+        if (songs.size < 2) return
+        autoMixJob?.cancel()
+        autoMixJob = viewModelScope.launch {
+            _autoMixProgress.value = 0 to songs.size
+            try {
+                val ids = songs.map { it.id }
+                AnalysisManager.requestUrgent(*ids.toLongArray())
+                while (true) {
+                    val ready = ids.count { AnalysisManager.get(it) != null || AnalysisManager.hasFailed(it) }
+                    _autoMixProgress.value = ready to songs.size
+                    if (ready == songs.size) break
+                    delay(200)
+                }
+                arrangeAutoMix(songs, MixShape.BUILD, null)
+            } finally {
+                _autoMixProgress.value = null
+            }
+        }
+    }
+
+    private suspend fun arrangeAutoMix(songs: List<Song>, shape: MixShape, first: Long?) {
+        val config = AutoDj.state.value.config.copy(enabled = true, beatMatch = true)
+        val made = withContext(Dispatchers.Default) {
+            val (usable, failed) = songs.partition { AnalysisManager.get(it.id) != null }
+            if (usable.size < 2) return@withContext null
+            val heard = usable.map { AnalysisManager.get(it.id)!! }
+            val order = MixOrder.order(heard, shape, usable.indexOfFirst { it.id == first }.takeIf { it >= 0 }, config.maxTempoPct / 100f)
+            val set = order.map { heard[it] }
+            val steps = set.zipWithNext().mapIndexed { i, (a, b) -> MixPlanner.plan(a, b, a.songId, b.songId, i, i + 1, a.durationMs, config) }
+            val length = set.indices.sumOf { i ->
+                val enters = steps.getOrNull(i - 1)?.inStartMs ?: 0L
+                (steps.getOrNull(i)?.outStartMs ?: set[i].durationMs) - enters
+            }
+            AutoMix(order.map { usable[it] }, steps, set.map { it.camelot }, set.map { it.bpm }, shape, first, length, failed + _autoMix.value?.leftOut.orEmpty())
+        }
+        if (made == null) PlaybackNotices.post("These songs can't be read, so there is nothing to mix") else _autoMix.value = made
+    }
+
+    fun reshapeAutoMix(shape: MixShape, first: Long?) = rearrange { it.songs to (shape to first) }
+
+    fun dropFromAutoMix(id: Long) {
+        _autoMixPicks.value = _autoMixPicks.value - id
+        rearrange { m -> m.songs.filter { it.id != id } to (m.shape to m.first.takeIf { it != id }) }
+    }
+
+    private fun rearrange(change: (AutoMix) -> Pair<List<Song>, Pair<MixShape, Long?>>) {
+        val (songs, how) = change(_autoMix.value ?: return)
+        autoMixJob?.cancel()
+        autoMixJob = viewModelScope.launch { arrangeAutoMix(songs, how.first, how.second) }
+    }
+
+    fun cancelAutoMix() {
+        autoMixJob?.cancel()
+        _autoMixProgress.value = null
+    }
+
+    fun closeAutoMix() {
+        autoMixJob?.cancel()
+        _autoMix.value = null
+    }
+
+    /** Plays the songs in this order, mixed by Auto DJ. */
+    fun playAutoMix() {
+        val m = _autoMix.value ?: return
+        exitMode()
+        AutoDj.updateConfig { it.copy(enabled = true, beatMatch = true) }
+        player.repeatOff()
+        play(m.songs, 0, "Auto mix")
+    }
+
     fun saveQueueAsPlaylist(name: String): Playlist = AppStore.createPlaylist(name, queueSongs().map { it.id })
 
     // ---- Radio ----
@@ -428,6 +541,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        /** Most songs in one auto mix. */
+        const val MAX_MIX = 200
+
         fun sort(songs: List<Song>, sort: SongSort): List<Song> = when (sort) {
             SongSort.TITLE -> songs.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
             SongSort.ARTIST -> songs.sortedWith(

@@ -256,6 +256,7 @@ fun GlowLibrary(vm: MusicViewModel) {
         Entry(LineIcons.Folder, "Folders", count(library.folders.size, "folder", "folders")) { actions.selectTab(Tab.FOLDERS) },
         Entry(LineIcons.Genre, "Genres", count(library.genres.size, "genre", "genres")) { actions.selectTab(Tab.GENRES) },
         Entry(LineIcons.Radio, "Radio", "DI.fm, SomaFM and stations worldwide") { actions.selectTab(Tab.RADIO) },
+        Entry(LineIcons.Dj, "Auto mix", "Your songs in the best order, mixed") { actions.navigate(Route.AutoMix) },
         Entry(LineIcons.Record, "My mixes", if (mixes.isEmpty()) "Recorded on the DJ decks" else count(mixes.size, "mix", "mixes")) { actions.navigate(Route.Mixes) },
         Entry(LineIcons.Queue, "Queue", songCount(state.queue.size)) { actions.selectTab(Tab.QUEUE) },
     )

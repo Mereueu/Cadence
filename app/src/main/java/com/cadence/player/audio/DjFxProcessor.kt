@@ -130,10 +130,17 @@ class DjFxProcessor : BaseAudioProcessor() {
             // Unusual output formats simply bypass the effects instead of failing playback.
             return AudioProcessor.AudioFormat.NOT_SET
         }
-        sampleRate = inputAudioFormat.sampleRate
-        channels = inputAudioFormat.channelCount.coerceIn(1, 8)
-        echo = FloatArray(sampleRate * channels * 2)
-        echoPos = 0
+        val ch = inputAudioFormat.channelCount.coerceIn(1, 8)
+        if (inputAudioFormat.sampleRate != sampleRate || ch != channels || echo.isEmpty()) {
+            sampleRate = inputAudioFormat.sampleRate
+            channels = ch
+            echo = FloatArray(sampleRate * channels * 2)
+            echoPos = 0
+            clearFilters()
+            // Filters are worked out for one sample rate.
+            lastHp = -1f; lastLp = -1f; lastShelf = -1f
+            lastLowDb = Float.NaN; lastMidDb = Float.NaN; lastHighDb = Float.NaN
+        }
         return inputAudioFormat
     }
 
@@ -224,6 +231,11 @@ class DjFxProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
         val out = replaceOutputBuffer(remaining)
+        if (wipeWanted) {
+            wipeWanted = false
+            echo.fill(0f)
+            clearFilters()
+        }
         val neutral = isNeutral
         if (neutral && echoTailSilent()) {
             lastLevel = level
@@ -331,11 +343,19 @@ class DjFxProcessor : BaseAudioProcessor() {
         return false
     }
 
-    override fun onFlush() {
-        echo.fill(0f)
-        echoPos = 0
+    @Volatile private var wipeWanted = false
+
+    /** Forget all earlier sound (echo tail, filters) before the next one, for when a deck gets another song. */
+    fun wipe() {
+        wipeWanted = true
+    }
+
+    private fun clearFilters() {
         hp.clear(); lp.clear(); shelf.clear(); eqLow.clear(); eqMid.clear(); eqHigh.clear()
     }
+
+    // Nothing is cleared on a flush: every change of tempo causes one, and restarting the filters
+    // in the middle of the sound would click.
 
     override fun onReset() {
         echo = FloatArray(0)

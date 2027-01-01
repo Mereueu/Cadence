@@ -1,6 +1,7 @@
 package com.cadence.player.playback
 
 import android.content.Context
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -11,6 +12,11 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.mp3.Mp3Extractor
 import com.cadence.player.audio.DjFxProcessor
 import com.cadence.player.audio.LiveAudio
 import com.cadence.player.audio.DeckChain
@@ -56,6 +62,7 @@ object PlayerFactory {
             ).also { if (deckB) Decks.loopB = it else Decks.loopA = it }
         }
         return ExoPlayer.Builder(context, renderers)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(context, ExactMp3(context)))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -66,5 +73,28 @@ object PlayerFactory {
             .setHandleAudioBecomingNoisy(!deckB)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
+    }
+}
+
+/**
+ * Seeking in MP3 files is a guess by default, up to some tenths of a second off. Beat-matching needs the real
+ * place, so songs on the phone are indexed while they are read. Very long files and streams are left as they were.
+ */
+@OptIn(UnstableApi::class)
+private class ExactMp3(private val context: Context) : ExtractorsFactory {
+    private val plain = DefaultExtractorsFactory()
+    private val exact = DefaultExtractorsFactory().setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
+
+    override fun createExtractors(): Array<Extractor> = plain.createExtractors()
+
+    override fun createExtractors(uri: Uri, responseHeaders: MutableMap<String, MutableList<String>>): Array<Extractor> {
+        val small = (uri.scheme == "content" || uri.scheme == "file") && runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length in 1..MAX_BYTES } == true
+        }.getOrDefault(false)
+        return (if (small) exact else plain).createExtractors(uri, responseHeaders)
+    }
+
+    private companion object {
+        const val MAX_BYTES = 40L * 1024 * 1024
     }
 }
