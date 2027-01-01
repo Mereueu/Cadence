@@ -142,6 +142,11 @@ object AutoDj {
     private var gridA = LocalGrid.NONE
     private var gridB = LocalGrid.NONE
     private var bStarted = false
+    /**
+     * 0 while deck B isn't on the beat yet, 1 once it may be heard. A song that is mixed in from its very first
+     * beat has nothing to run along with beforehand, so it gets in time during the first bars of the mix.
+     */
+    private var gate = 1f
     private var bReseeks = 0
     /** How long a deck needs from "play" or "seek" to sound, learned from how far off it was the last time. */
     private var startLeadMs = 90.0
@@ -169,6 +174,8 @@ object AutoDj {
             maxTempoPct = p.getInt("max_tempo", 8),
             skipIntros = p.getBoolean("skip_intros", false),
         )
+        startLeadMs = p.getFloat("start_lead", 90f).toDouble()
+        seekLeadMs = p.getFloat("seek_lead", 160f).toDouble()
         Normalizer.load(context)
         main = player
         deck = PlayerFactory.create(context, deckB = true).also {
@@ -424,6 +431,7 @@ object AutoDj {
         if (glideTo == null) glideLast = p.playbackParameters.speed
         bStarted = false
         bReseeks = 0
+        gate = if (pl.beatMatched) 0f else 1f
         Decks.fxB.clearEffects()
         Decks.fxB.wipe()
         manualFader = null
@@ -526,6 +534,7 @@ object AutoDj {
         if (p.currentMediaItemIndex != pl.fromIndex || pos < pl.outStartMs - 800) return cancelMix()
         val auto = ((pos - pl.outStartMs).toFloat() / pl.lengthMs.coerceAtLeast(1)).coerceIn(0f, 1f)
         progress = manualFader ?: auto
+        openGate(d)
         applyMix(pl, p, d)
         runDeckB(p, d, pl, d.volume)
         if (!p.wantsToPlay) return
@@ -534,6 +543,14 @@ object AutoDj {
             phase = Phase.SETTLING
             Log.i(TAG, "mix over, ${lock.errorMs?.let { "%.1f".format(it) } ?: "?"} ms off the beat")
         }
+    }
+
+    private fun openGate(d: ExoPlayer) {
+        if (gate >= 1f) return
+        val onBeat = bStarted && lock.errorMs?.let { abs(it) < 10 } == true && !lock.bending
+        if (gate == 0f && !onBeat && progress < 0.34f && manualFader == null) return
+        if (gate == 0f) Log.i(TAG, "next song comes in at ${"%.0f".format(progress * 100)}% of the mix, ${lock.errorMs?.let { "%.1f".format(it) } ?: "?"} ms off the beat")
+        gate = min(1f, gate + 0.03f)   // about half a second
     }
 
     private fun settling(p: ExoPlayer, d: ExoPlayer) {
@@ -619,10 +636,10 @@ object AutoDj {
             }
         }
         val inPlace = error != null && abs(error) < 5 && abs(p.playbackParameters.speed - glideLast) < 0.0005f
-        if (inPlace || deckOver || now - handoffReadyAt > 6000) {
+        if (inPlace || deckOver || now - handoffReadyAt > 8000) {
             Log.i(TAG, "taken over after ${now - handoffAt} ms, ${error?.let { "%.1f".format(it) } ?: "?"} ms apart${if (inPlace) "" else ", not in place"}")
         }
-        if (inPlace || deckOver || now - handoffReadyAt > 6000) {
+        if (inPlace || deckOver || now - handoffReadyAt > 8000) {
             p.runAt(glideLast)
             handoffFadeAt = now
         }
@@ -644,7 +661,9 @@ object AutoDj {
         plan = null
         progress = 0f
         bStarted = false
+        gate = 1f
         phase = Phase.IDLE
+        prefs?.edit()?.putFloat("start_lead", startLeadMs.toFloat())?.putFloat("seek_lead", seekLeadMs.toFloat())?.apply()
     }
 
     private fun cancelMix() {
@@ -664,7 +683,7 @@ object AutoDj {
         Decks.fxA.set(soon.first)
         Decks.fxB.set(soon.second)
         p.volume = now.first.volume
-        d.volume = now.second.volume
+        d.volume = now.second.volume * gate
         LiveAudio.deckA.gain = p.volume
         LiveAudio.deckB.gain = d.volume
     }

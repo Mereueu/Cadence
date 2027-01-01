@@ -397,7 +397,7 @@ for label, apk in APKS:
                 time.sleep(2)
             shot(f"{label}-8d-order")
             tap_text("Play the mix"); time.sleep(12)
-            for n in range(2):
+            for n in range(3):
                 if not any(x[0].lower() == "mix now" for x in nodes()):
                     sh("shell", "input", "swipe", str(size[0] // 2), str(size[1] * 3 // 4), str(size[0] // 2), str(size[1] // 2), "400"); time.sleep(1)
                 tap_text("Mix now"); time.sleep(5); shot(f"{label}-8e-lined-up-{n + 1}")

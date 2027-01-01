@@ -12,7 +12,8 @@ class BeatLock(private val settleMs: Long = 320, private val windowMs: Long = 26
     private val samples = ArrayList<Double>()
     private var listenFrom = 0L
     private var bendUntil = 0L
-    private var bending = false
+    var bending = false
+        private set
 
     /** The last measured error in ms (positive: the deck is ahead), or null before the first measurement. */
     var errorMs: Double? = null
