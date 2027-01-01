@@ -117,11 +117,15 @@ object AutoDj {
 
     private const val TAG = "CadenceMix"
 
+    // Never lower a player's own volume here. Both decks share one audio session, and on some phones a track at
+    // volume 0 silences the whole session, the other deck included. Levels are set inside the sound
+    // (DjFxProcessor.level) instead, exactly as on the manual decks.
+
     /** How long before the mix the next song starts to run along. */
     private const val CUE_MS = 9000L
     /** Least time it takes to get a song ready and in time. */
     private const val LEAST_CUE_MS = 4200L
-    /** EQ and filter moves are heard this much later than fader moves, because of the sound buffer. */
+    /** Fader, EQ and filter moves are heard this much later, because of the sound buffer. */
     private const val FX_DELAY_MS = 170L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -156,6 +160,7 @@ object AutoDj {
     private var glideTo: Float? = null
     private var glideLast = 1f
     private var glideAt = 0L
+    private var settledAt = 0L
     /** Turns a louder incoming song down to match, then slowly lets go. */
     private var trimB = 1f
     private var trimA = 1f
@@ -178,7 +183,7 @@ object AutoDj {
         main = player
         deck = PlayerFactory.create(context, deckB = true).also {
             it.audioSessionId = audioSessionId
-            it.volume = 0f
+            it.volume = 1f
         }
         loop?.cancel()
         loop = scope.launch {
@@ -346,11 +351,12 @@ object AutoDj {
             Phase.IDLE, Phase.PLANNED -> {
                 glide(p)
                 if (trimA < 1f) trimA = min(1f, trimA + 0.0025f)
+                Decks.fxA.level = SleepTimer.level
                 planAndPreload(p, d)
             }
             Phase.LOADING -> cueing(p, d)
             Phase.MIXING -> mixing(p, d)
-            Phase.SETTLING -> settling(p, d)
+            Phase.SETTLING -> settling()
         }
     }
 
@@ -433,7 +439,9 @@ object AutoDj {
         Decks.fxB.wipe()
         manualFader = null
         progress = 0f
-        d.volume = 0f
+        Decks.fxB.level = 0f
+        p.volume = 1f
+        d.volume = 1f
         LiveAudio.deckB.gain = 0f
         d.playWhenReady = false
         d.playbackParameters = PlaybackParameters(p.playbackParameters.speed * pl.speed)
@@ -526,26 +534,24 @@ object AutoDj {
         val playing = p.currentMediaItem?.mediaId
         if (playing == pl.toId.toString() && (pl.fromId != pl.toId || p.currentMediaItemIndex == pl.toIndex)) {
             // Deck A already moved on (song ended or the person skipped): deck B is playing that song, so it takes over.
-            p.volume = 0f
-            LiveAudio.deckA.gain = 0f
-            phase = Phase.SETTLING
-            return
+            return takeOver()
         }
         val pos = p.currentPosition
         if (playing != pl.fromId.toString() || pos < pl.outStartMs - 800) return cancelMix()
         val auto = ((pos - pl.outStartMs).toFloat() / pl.lengthMs.coerceAtLeast(1)).coerceIn(0f, 1f)
         progress = manualFader ?: auto
-        openGate(d)
-        applyMix(pl, p, d)
-        runDeckB(p, d, pl, d.volume)
+        openGate()
+        applyMix(pl, p)
+        runDeckB(p, d, pl, Decks.fxB.level)
         if (!p.wantsToPlay) return
         val done = if (manualFader != null) progress >= 0.995f else auto >= 1f
         if (done || pos >= p.duration - 250) {
             phase = Phase.SETTLING
+            settledAt = SystemClock.elapsedRealtime()
         }
     }
 
-    private fun openGate(d: ExoPlayer) {
+    private fun openGate() {
         if (gate >= 1f) return
         val onBeat = bStarted && lock.errorMs?.let { abs(it) < 10 } == true && !lock.bending
         if (gate == 0f && !onBeat && progress < 0.34f && manualFader == null) return
@@ -553,21 +559,23 @@ object AutoDj {
         gate = min(1f, gate + 0.03f)   // about half a second
     }
 
-    private fun settling(p: ExoPlayer, d: ExoPlayer) {
+    private fun settling() {
         // Fade out whatever is left of deck A and bring deck B fully in.
         val full = SleepTimer.level
-        p.volume = max(0f, p.volume - 0.06f)
-        d.volume = min(full, d.volume + 0.06f)
-        LiveAudio.deckA.gain = p.volume
-        LiveAudio.deckB.gain = d.volume
-        if (p.volume <= 0f && d.volume >= full) takeOver()
+        val a = max(0f, Decks.fxA.level - 0.06f)
+        val b = min(full, Decks.fxB.level + 0.06f)
+        Decks.fxA.level = a
+        Decks.fxB.level = b
+        LiveAudio.deckA.gain = a
+        LiveAudio.deckB.gain = b
+        val now = SystemClock.elapsedRealtime()
+        if (a > 0f || b < full) settledAt = now
+        // The last of deck A is still on its way to the ear.
+        else if (now - settledAt > FX_DELAY_MS + 80) takeOver()
     }
 
     /** Called with the new and the old main player when they change roles. */
     internal var onMainPlayerChanged: ((ExoPlayer, ExoPlayer) -> Unit)? = null
-
-    /** True while two songs are being mixed, and the volumes belong to the mix. */
-    val isMixing: Boolean get() = phase == Phase.MIXING || phase == Phase.SETTLING
 
     private fun takeOver() {
         val p = main ?: return
@@ -609,7 +617,6 @@ object AutoDj {
         d.repeatMode = p.repeatMode
         val playing = p.playWhenReady
         p.playWhenReady = false
-        p.volume = 0f
         // The phone's audio focus and the "headphones unplugged" rule go with the main player.
         val attributes = p.audioAttributes
         p.setAudioAttributes(attributes, false)
@@ -652,11 +659,12 @@ object AutoDj {
         val d = deck
         d?.stop()
         d?.clearMediaItems()
-        d?.volume = 0f
+        d?.volume = 1f
         d?.playbackParameters = PlaybackParameters(1f)
-        p?.volume = SleepTimer.level
+        p?.volume = 1f
         Decks.fxA.clearEffects()
         Decks.fxB.clearEffects()
+        Decks.fxA.level = SleepTimer.level
         LiveAudio.deckA.gain = 1f
         LiveAudio.deckB.gain = 0f
         manualFader = null
@@ -674,20 +682,19 @@ object AutoDj {
 
     // ------------------------------------------------------------------ transitions
 
-    private fun applyMix(pl: Plan, p: ExoPlayer, d: ExoPlayer) {
+    private fun applyMix(pl: Plan, p: ExoPlayer) {
         val beats = max(pl.bars, 1) * 4
         val clash = (pl.keyScore ?: 1f) < 0.5f
-        val now = MixCurves.at(pl.style, progress, beats, clash)
         val early = if (manualFader != null) progress else progress + FX_DELAY_MS.toFloat() / pl.lengthMs.coerceAtLeast(1)
         val soon = MixCurves.at(pl.style, early, beats, clash)
         Decks.fxA.echoDelayMs = ((AnalysisManager.get(pl.fromId)?.beatMs ?: 500.0) * 0.75 / p.playbackParameters.speed).toFloat()
         Decks.fxA.echoFeedback = 0.6f
         Decks.fxA.set(soon.first)
         Decks.fxB.set(soon.second)
-        p.volume = now.first.volume * SleepTimer.level
-        d.volume = now.second.volume * gate * SleepTimer.level
-        LiveAudio.deckA.gain = p.volume
-        LiveAudio.deckB.gain = d.volume
+        Decks.fxA.level = soon.first.volume * SleepTimer.level
+        Decks.fxB.level = soon.second.volume * gate * SleepTimer.level
+        LiveAudio.deckA.gain = Decks.fxA.level
+        LiveAudio.deckB.gain = Decks.fxB.level
     }
 
     private fun DjFxProcessor.set(t: Tone) {

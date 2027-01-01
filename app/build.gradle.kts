@@ -12,8 +12,8 @@ android {
         applicationId = "com.cadence.player"
         minSdk = 26
         targetSdk = 34
-        versionCode = 23
-        versionName = "2.2.2"
+        versionCode = 24
+        versionName = "2.2.3"
         vectorDrawables { useSupportLibrary = true }
     }
 

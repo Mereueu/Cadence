@@ -23,13 +23,12 @@ object SleepTimer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var job: Job? = null
 
-    /** How far the timer has turned the music down (1 = not at all). Auto DJ keeps to it while it mixes. */
+    /** How far the timer has turned the music down (1 = not at all). Auto DJ and the decks apply it. */
     @Volatile var level = 1f
         private set
 
     private fun set(value: Float) {
-        level = value
-        if (!AutoDj.isMixing) PlaybackBridge.player?.volume = value
+        level = value   // applied inside the sound by AutoDj and ManualDj, never as the player's volume
     }
 
     private val _endsAt = MutableStateFlow<Long?>(null)

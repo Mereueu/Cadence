@@ -471,7 +471,7 @@ object ManualDj {
             return
         }
         pb?.pause()
-        pb?.volume = 0f
+        pb?.volume = 1f
         pa?.volume = 1f
         if (pa != null && abs(pa.playbackParameters.speed - 1f) > 0.001f && !bAudible) pa.playbackParameters = PlaybackParameters(1f)
         Decks.fxA.clearEffects()
@@ -1058,7 +1058,7 @@ object ManualDj {
             val vol = (d.volume * d.volume) * xf
             // Levels are applied inside the effects chain, not with the player's volume: a player
             // at volume 0 sharing an audio session can silence the whole output on some phones.
-            fx.level = vol
+            fx.level = vol * SleepTimer.level
             val scratch = scratches[side]
             val volume = if (scratch != null) SILENT else 1f
             if (p.volume != volume) p.volume = volume
