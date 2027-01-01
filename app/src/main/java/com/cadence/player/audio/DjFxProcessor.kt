@@ -234,6 +234,7 @@ class DjFxProcessor : BaseAudioProcessor() {
         if (wipeWanted) {
             wipeWanted = false
             echo.fill(0f)
+            lastLevel = level   // start at this level, don't fade to it from the last song's
             clearFilters()
         }
         val neutral = isNeutral
