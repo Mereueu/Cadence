@@ -405,7 +405,7 @@ for label, apk in APKS:
                     time.sleep(3); shot(f"{label}-8f-mixing-{n + 1}-{m + 1}")
                 time.sleep(25)
             shot(f"{label}-8g-after")
-            for l in sh("logcat", "-d", "-v", "brief", "CadenceMix:I", "*:S").splitlines():
+            for l in sh("logcat", "-d", "-v", "brief", "CadenceMix:D", "*:S").splitlines():
                 if "CadenceMix" in l:
                     say("  " + l.split("): ", 1)[-1][:200])
             alive("auto mix")

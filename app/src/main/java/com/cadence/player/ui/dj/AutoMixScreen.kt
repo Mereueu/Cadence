@@ -126,7 +126,7 @@ private fun Picker(vm: MusicViewModel) {
             "fav" -> favorites.toSet()
             else -> playlists.firstOrNull { it.id == from }?.songIds?.toSet()
         }
-        songs.filter { (ids == null || it.id in ids) && (query.isBlank() || it.matchesQuery(query)) }
+        songs.filter { !it.folder.contains("Cadence mixes") && (ids == null || it.id in ids) && (query.isBlank() || it.matchesQuery(query)) }
     }
     val chosen = remember(picked) { picked.toHashSet() }
     val allShown = shown.isNotEmpty() && shown.all { it.id in chosen }

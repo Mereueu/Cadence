@@ -18,6 +18,9 @@ class BeatLock(private val settleMs: Long = 320, private val windowMs: Long = 26
     var errorMs: Double? = null
         private set
 
+    /** Told about every measurement. */
+    var measured: ((Double) -> Unit)? = null
+
     fun reset(nowMs: Long) {
         samples.clear()
         listenFrom = nowMs + settleMs
@@ -45,6 +48,7 @@ class BeatLock(private val settleMs: Long = 320, private val windowMs: Long = 26
         samples.clear()
         listenFrom = nowMs
         errorMs = middle
+        measured?.invoke(middle)
         if (abs(middle) < goodEnoughMs) return null
         // Bend just enough, for just as long as it takes to make up the difference.
         val size = (abs(middle) / 400.0).coerceIn(0.002, strongest)

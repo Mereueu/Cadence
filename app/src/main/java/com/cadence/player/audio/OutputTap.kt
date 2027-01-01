@@ -56,6 +56,8 @@ class OutputTap : BaseAudioProcessor() {
             if (track !== counted) {
                 counted = track
                 sinceOpen = 0L
+                markedAt = 0L
+                drifts = 0
             }
             val frames = bytes / (2 * channels)
             lane?.let { l ->
@@ -67,6 +69,57 @@ class OutputTap : BaseAudioProcessor() {
             sinceOpen += frames
         }
         replaceOutputBuffer(bytes).put(inputBuffer).flip()
+    }
+
+    // ---- Exact position ----
+    // Android smooths the position it reports, separately for each output, and can be tens of ms off for a
+    // while. Both decks end in the same mixer, whose frame counters are exact: what the two counters say is
+    // really being heard together. So the reported position is corrected, slowly, towards this deck's counter.
+
+    private var markedAt = 0L
+    private var drift = 0.0
+    private var drifts = 0
+    private val timing = AudioTimestamp()
+    /** How far the reported position was off, for the log. */
+    val correctionMs: Double get() = drift / 1000
+
+    /** A new tempo starts with the next frame; the player counts from here. */
+    internal fun mark() = synchronized(lock) {
+        val track = trackOf(sink)
+        if (track !== counted) {
+            counted = track
+            sinceOpen = 0L
+            drifts = 0
+        }
+        markedAt = sinceOpen
+    }
+
+    /** [playoutUs]: how much of the sound since [mark] has been heard, as the player thinks. Gives back what the counter says. */
+    internal fun exact(playoutUs: Long): Long {
+        synchronized(lock) {
+            val track = counted ?: return playoutUs
+            if (track !== trackOf(sink)) return playoutUs
+            try {
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                    if (head > rate / 20) {
+                        if (track.getTimestamp(timing) && timing.framePosition > rate / 4) {
+                            val age = System.nanoTime() - timing.nanoTime
+                            if (age in 0..2_000_000_000L) shareDelay((head - timing.framePosition) * 1e6 / rate - age / 1e3)
+                        }
+                        val heardUs = (head - markedAt) * 1e6 / rate - outputDelayUs
+                        val off = heardUs - playoutUs
+                        if (off > -400_000 && off < 400_000) {
+                            drifts++
+                            drift += (off - drift) * maxOf(1.0 / drifts, 0.012)
+                        }
+                    }
+                }
+            } catch (_: IllegalStateException) {
+                return playoutUs
+            }
+            return if (drifts < 12) playoutUs else (playoutUs + drift.toLong()).coerceAtLeast(0L)
+        }
     }
 
     private val stamp = AudioTimestamp()
@@ -108,6 +161,13 @@ class OutputTap : BaseAudioProcessor() {
     companion object {
         /** Media3 1.4.1 has no public way to its output; the field is kept by name in proguard-rules.pro. */
         private val trackField = runCatching { DefaultAudioSink::class.java.getDeclaredField("audioTrack").apply { isAccessible = true } }.getOrNull()
+
+        /** From the mixer's counter to the ear. The same for both decks, so it never pulls them apart. */
+        @Volatile private var outputDelayUs = 60_000.0
+        private fun shareDelay(us: Double) {
+            if (us > 0 && us < 500_000) outputDelayUs += (us - outputDelayUs) * 0.01
+        }
+
         val available: Boolean get() = trackField != null
         private fun trackOf(sink: DefaultAudioSink?): AudioTrack? = if (sink == null) null else runCatching { trackField?.get(sink) as? AudioTrack }.getOrNull()
     }
@@ -115,19 +175,23 @@ class OutputTap : BaseAudioProcessor() {
 
 /** Media3's normal chain (own effects, then tempo and key) with the tap at the very end. */
 @OptIn(UnstableApi::class)
-class DeckChain(vararg effects: AudioProcessor, tap: OutputTap) : AudioProcessorChain {
+class DeckChain(vararg effects: AudioProcessor, private val tap: OutputTap) : AudioProcessorChain {
     private val sonic = SonicAudioProcessor()
     private val all: Array<AudioProcessor> = arrayOf(*effects, sonic, tap)
 
     override fun getAudioProcessors(): Array<AudioProcessor> = all
 
     override fun applyPlaybackParameters(playbackParameters: PlaybackParameters): PlaybackParameters {
+        tap.mark()
         sonic.setSpeed(playbackParameters.speed)
         sonic.setPitch(playbackParameters.pitch)
         return playbackParameters
     }
 
     override fun applySkipSilenceEnabled(skipSilenceEnabled: Boolean): Boolean = false
-    override fun getMediaDuration(playoutDuration: Long): Long = if (sonic.isActive) sonic.getMediaDuration(playoutDuration) else playoutDuration
+    override fun getMediaDuration(playoutDuration: Long): Long {
+        val heard = tap.exact(playoutDuration)
+        return if (sonic.isActive) sonic.getMediaDuration(heard) else heard
+    }
     override fun getSkippedOutputFrameCount(): Long = 0L
 }

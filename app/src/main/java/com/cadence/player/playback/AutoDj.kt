@@ -119,7 +119,7 @@ object AutoDj {
     /** How long before the mix the next song starts to run along. */
     private const val CUE_MS = 9000L
     /** Least time it takes to get a song ready and in time. */
-    private const val LEAST_CUE_MS = 3200L
+    private const val LEAST_CUE_MS = 4200L
     /** EQ and filter moves are heard this much later than fader moves, because of the sound buffer. */
     private const val FX_DELAY_MS = 170L
 
@@ -138,7 +138,7 @@ object AutoDj {
     private var progress = 0f
     private var manualFader: Float? = null
     private var skippedFor: Long? = null
-    private val lock = BeatLock()
+    private val lock = BeatLock().apply { measured = { Log.d(TAG, "${phase.name.lowercase()}: ${"%.1f".format(it)} ms (corrected ${"%.0f".format(Decks.tapA.correctionMs)}/${"%.0f".format(Decks.tapB.correctionMs)})") } }
     private var gridA = LocalGrid.NONE
     private var gridB = LocalGrid.NONE
     private var bStarted = false
